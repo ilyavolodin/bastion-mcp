@@ -18,6 +18,7 @@ import { OUTCOME, OutcomeBadge } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
+import { DEBOUNCE_TYPING_MS, useDebounced } from '@/hooks/use-debounced-value';
 import { useMediaQuery } from '@/hooks/use-media-query';
 import { cn } from '@/lib/cn';
 import { formatClock, formatDate, formatDuration } from '@/lib/format';
@@ -189,6 +190,8 @@ export function CallExplorer({ fixedInstallationId }: { fixedInstallationId?: st
   const teamList = [...(names.data?.teams ?? [])];
   const installList = [...(names.data?.installations ?? [])];
   const managedTeamId = me.teams.find((t) => t.role === 'manager')?.id;
+  // The box follows every letter; the requests wait for a pause.
+  const item = useDebounced(s.item, DEBOUNCE_TYPING_MS);
 
   const filters: CallFilters = {
     ...(s.user ? { user: s.user } : {}),
@@ -198,7 +201,7 @@ export function CallExplorer({ fixedInstallationId }: { fixedInstallationId?: st
       : s.server
         ? { installationId: s.server }
         : {}),
-    ...(s.item ? { item: s.item } : {}),
+    ...(item ? { item } : {}),
     ...(s.outcome ? { outcome: s.outcome as CallOutcome } : {}),
     range: s.range,
   };
@@ -208,6 +211,7 @@ export function CallExplorer({ fixedInstallationId }: { fixedInstallationId?: st
     scope: role === 'admin' || role === 'auditor' ? 'org' : role === 'manager' ? 'team' : 'me',
     ...(managedTeamId ? { teamId: managedTeamId } : {}),
     ...(fixedInstallationId ? { installationId: fixedInstallationId } : {}),
+    filters,
   });
   const rows = calls.data?.pages.flatMap((p) => p.items) ?? [];
   const maxMs = Math.max(1, ...rows.map((r) => r.durationMs));
@@ -271,6 +275,7 @@ export function CallExplorer({ fixedInstallationId }: { fixedInstallationId?: st
       </div>
 
       <ChartCard
+        partial={series.data?.partial}
         title="Calls over time"
         className="gap-2.5 px-5 py-4"
         legend={<Legend items={SERIES} />}

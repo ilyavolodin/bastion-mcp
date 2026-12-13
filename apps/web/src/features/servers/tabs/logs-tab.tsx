@@ -35,9 +35,10 @@ export function LogsTab({ installation: i }: { installation: InstallationView })
     const line = parseLogLine(data);
     setLines((l) => [...l.slice(-(MAX_LINES - 1)), line]);
   });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: every new line moves the view down
   React.useEffect(() => {
     if (!paused && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [paused]);
+  }, [paused, lines]);
 
   if (!sandboxed) {
     return (

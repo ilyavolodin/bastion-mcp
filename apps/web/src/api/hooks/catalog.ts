@@ -123,14 +123,15 @@ export const useOrgSecretNames = (enabled = true) =>
 /** Starts the automatic test of a version (11.2); progress arrives on the version row and over SSE. */
 export const useRunTest = (entryId: string, versionId: string) =>
   useApiMutation(
-    (input?: { variables?: Record<string, string> }) =>
+    // `versionId` in the input names a draft saved a moment ago, which this render does not know yet.
+    (input?: { variables?: Record<string, string>; versionId?: string }) =>
       api.post(
-        `/catalog/${entryId}/versions/${versionId}/test`,
+        `/catalog/${entryId}/versions/${input?.versionId ?? versionId}/test`,
         input?.variables && Object.keys(input.variables).length > 0
           ? { variables: input.variables }
           : undefined,
       ),
-    [[...keys.catalog, 'version', entryId, versionId]],
+    [[...keys.catalog, 'version', entryId]],
   );
 
 /**
@@ -165,6 +166,14 @@ export const usePublish = (entryId: string, versionId: string) =>
     (body?: Body<'post', '/catalog/{id}/versions/{vid}/publish'>) =>
       api.post(`/catalog/${entryId}/versions/${versionId}/publish`, body),
     [keys.catalog, keys.store, keys.approvals],
+  );
+
+/** The entry's own fields that a publish does not carry. */
+export const useSaveEntrySettings = (entryId: string) =>
+  useApiMutation(
+    (body: { risk: 'low' | 'medium' | 'high'; autoUpgrade: boolean }) =>
+      api.patch(`/catalog/${entryId}`, body),
+    [keys.catalog],
   );
 
 /** Publishes a tested draft from anywhere (the catalog list row); the editor uses `usePublish`. */

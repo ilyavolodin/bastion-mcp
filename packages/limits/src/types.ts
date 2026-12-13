@@ -46,7 +46,13 @@ export class LimiterBackendError extends BastionError {
 }
 
 export type RateOutcome = { ok: true } | { ok: false; retryAfterMs: number };
-export type QuotaOutcome = { ok: boolean; consumed: number; remaining: number };
+export type QuotaOutcome = {
+  ok: boolean;
+  consumed: number;
+  remaining: number;
+  /** What `remaining` is a part of, when the backend holds less than the rule's own size. */
+  limit?: number;
+};
 
 /** What a rule has used right now, read without consuming. */
 export type Usage = {

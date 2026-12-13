@@ -79,15 +79,19 @@ export type UpgradeDecision =
 /**
  * Decides one WebSocket upgrade: the same gate as a `GET` (token, state `running`), then the path must be
  * `/v1/stdio` and the client must offer the stdio subprotocol. `reason` is safe for an HTTP status line.
+ * While an exit is still to be reported (`exitPending`), a stopped runner accepts the connection that collects it.
  */
 export const decideUpgrade = (
   state: RunnerState,
   url: string,
   headers: { 'sec-websocket-protocol'?: string | string[] | undefined },
   authorized: boolean,
+  exitPending = false,
 ): UpgradeDecision => {
-  const pathname = new URL(url, 'http://runner').pathname;
-  const decision = decideRequest(state, { method: 'GET', path: pathname }, authorized);
+  const pathname = URL.parse(url, 'http://runner')?.pathname;
+  if (pathname === undefined) return { allow: false, status: 400, reason: 'Bad Request' };
+  const effective = exitPending && state === 'bound' ? 'running' : state;
+  const decision = decideRequest(effective, { method: 'GET', path: pathname }, authorized);
   if (!decision.allow) {
     return { ...decision, reason: decision.reason.replace(/[^ -~]/g, '') };
   }

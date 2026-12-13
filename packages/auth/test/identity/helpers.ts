@@ -37,6 +37,11 @@ export class MemoryRedis implements RedisLike {
     const e = this.strings.get(key);
     return e && this.alive(e.expiresAt) ? e.value : null;
   }
+  async setIfAbsent(key: string, value: string, ttlSeconds: number) {
+    if ((await this.get(key)) !== null) return false;
+    await this.set(key, value, ttlSeconds);
+    return true;
+  }
   async set(key: string, value: string, ttlSeconds?: number) {
     this.strings.set(key, {
       value,

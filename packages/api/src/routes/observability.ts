@@ -37,12 +37,6 @@ const callsQuery = z.object({
   ...range,
 });
 
-const _callSchema = z.looseObject({
-  id: z.string(),
-  ts: z.string(),
-  userId: z.string().nullable(),
-});
-
 const statsQuery = z.object({
   groupBy: z
     .string()

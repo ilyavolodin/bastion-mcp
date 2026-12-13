@@ -196,7 +196,10 @@ export const updateIdp = async (
 
 export const deleteIdp = async (ctx: WriteCtx, id: string): Promise<void> => {
   await idpConnections.remove(ctx, id);
-  await ctx.deps.secrets.delete({ scope: 'org', ownerId: null, name: idpSecretName(id) });
+  // Cannot be undone, so only once the row is really gone.
+  ctx.tx.afterCommit(async () => {
+    await ctx.deps.secrets.delete({ scope: 'org', ownerId: null, name: idpSecretName(id) });
+  });
 };
 
 /** `POST /idp-connections/{id}/test`: fetches the discovery document and checks the issuer (9.1). */

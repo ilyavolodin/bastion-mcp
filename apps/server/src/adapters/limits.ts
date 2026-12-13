@@ -57,7 +57,7 @@ export const createLimitService = (infra: Infra): LimitService & { ready(): Prom
   };
 
   const limiter = createLimiter({
-    redis: infra.redis as never,
+    redis: infra.redis,
     expectedWorkers: infra.config.expectedWorkers,
     timeZone: () => settings.get().org.timeZone,
     onDegraded: (value) => {

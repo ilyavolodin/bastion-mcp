@@ -68,6 +68,12 @@ export class PatService {
     }
     const token = generatePatToken(this.deps.random);
     const now = this.clock.now();
+    // The watermark compares whole seconds: a token created in the second of a revocation starts in the next one.
+    const watermark = await this.deps.revocations.getWatermark(parsed.data.principalId);
+    const createdAt =
+      watermark !== null && Math.floor(now / MS.SECOND) <= watermark
+        ? (watermark + 1) * MS.SECOND
+        : now;
     const record: PatRecord = {
       id: newId(now),
       principalType: parsed.data.principalType,
@@ -79,7 +85,7 @@ export class PatService {
       expiresAt: new Date(now + days * MS.DAY),
       lastUsedAt: null,
       revokedAt: null,
-      createdAt: new Date(now),
+      createdAt: new Date(createdAt),
     };
     await this.deps.pats.insert(record);
     return { token, record };

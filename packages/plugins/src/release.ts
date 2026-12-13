@@ -31,7 +31,11 @@ export type ReleaseRecord = {
   agentsManifestSha256: string;
   archives: Record<string, { version: string; sha256: string }>;
   releaseTime: string;
+  /** What was rendered into the release besides its items; absent on releases recorded before it was kept. */
+  buildInputs?: BuildInputs | undefined;
 };
+
+export type BuildInputs = Pick<RenderContext, 'host' | 'marketplace'>;
 
 export type BuiltArchive = { plugin: string; version: string; bytes: Uint8Array; sha256: string };
 
@@ -197,6 +201,7 @@ export const buildRelease = async (
         agentsManifestSha256: sha256Hex(content.agentsManifest),
         archives: content.archiveRecord,
         releaseTime: releaseTime.toISOString(),
+        buildInputs: { host: options.host, marketplace: options.marketplace },
       },
       files: content.files,
       claudeManifest: content.claudeManifest,
@@ -214,7 +219,7 @@ export const buildRelease = async (
  */
 export const renderHttpsManifest = (
   claudeManifest: Uint8Array,
-  release: Pick<ReleaseRecord, 'archives'>,
+  release: Pick<ReleaseRecord, 'seq' | 'archives'>,
   options: { host: string; slug: string },
 ): Uint8Array => {
   const text = decodeUtf8(claudeManifest);
@@ -227,7 +232,8 @@ export const renderHttpsManifest = (
       throw new PluginValidationError('release has no archive', { plugin: plugin.name });
     plugin.source = {
       source: 'archive',
-      url: `${origin}/plugins/${options.slug}/archives/${archiveFileName(plugin.name, archive.version)}`,
+      // The selector keeps a pinned manifest on its own archives once a newer release exists.
+      url: `${origin}/plugins/${options.slug}/archives/${archiveFileName(plugin.name, archive.version)}?release=${release.seq}`,
       sha256: archive.sha256,
     };
   }
@@ -237,6 +243,6 @@ export const renderHttpsManifest = (
 /** Digest of the HTTPS manifest bytes: the `manifestSha256` pin of 25.7. */
 export const httpsManifestSha256 = (
   claudeManifest: Uint8Array,
-  release: Pick<ReleaseRecord, 'archives'>,
+  release: Pick<ReleaseRecord, 'seq' | 'archives'>,
   options: { host: string; slug: string },
 ): string => sha256Hex(renderHttpsManifest(claudeManifest, release, options));

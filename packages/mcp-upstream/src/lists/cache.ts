@@ -29,7 +29,13 @@ const cachedSchema = z.object({
   serverInfo: z
     .object({ name: z.string(), version: z.string(), title: z.string().optional() })
     .optional(),
+  /** When the entry stops being fresh, so a second reader does not give it a new lifetime. */
+  expiresAt: z.number().optional(),
+  /** The installation's invalidation generation when it was written. */
+  generation: z.string().optional(),
 });
+
+const generationKey = (installationId: string): string => `lcg:${installationId}`;
 
 type Slot = { value: CachedList; expiresAt: number };
 
@@ -83,7 +89,7 @@ export class ListCache {
   private readonly logger: Logger;
   private readonly defaultTtlMs: number;
   /** Credential hashes this worker has cached per installation, for invalidation by installation alone. */
-  private readonly seen = new Map<string, Set<string>>();
+  private readonly seen = new Lru<Set<string>>(LRU_ENTRIES);
 
   constructor(private readonly options: ListCacheOptions) {
     this.lru = new Lru(options.maxEntries ?? LRU_ENTRIES);
@@ -123,14 +129,19 @@ export class ListCache {
     try {
       const parsed = cachedSchema.safeParse(JSON.parse(raw));
       if (!parsed.success) return null;
+      const { expiresAt, generation = '0' } = parsed.data;
+      if (expiresAt !== undefined && expiresAt <= this.clock.now()) return null;
+      if (generation !== (await this.generationOf(installationId))) return null;
       const value: CachedList = {
         items: parsed.data.items,
         ttlMs: parsed.data.ttlMs,
         instructions: parsed.data.instructions,
         serverInfo: parsed.data.serverInfo,
       };
-      // The Redis TTL is the freshness bound; the LRU copy lives at most as long as the default or upstream ttl.
-      this.lru.set(key, { value, expiresAt: this.clock.now() + this.ttlFor(value.ttlMs) });
+      this.lru.set(key, {
+        value,
+        expiresAt: expiresAt ?? this.clock.now() + this.ttlFor(value.ttlMs),
+      });
       return value;
     } catch {
       return null;
@@ -146,15 +157,22 @@ export class ListCache {
     const ttl = this.ttlFor(value.ttlMs);
     if (ttl <= 0) return; // the upstream said "do not cache"
     const key = redisKeys.listCache(installationId, credentialHash, method);
-    this.lru.set(key, { value, expiresAt: this.clock.now() + ttl });
+    const expiresAt = this.clock.now() + ttl;
+    this.lru.set(key, { value, expiresAt });
     const hashes = this.seen.get(installationId) ?? new Set<string>();
     hashes.add(credentialHash);
     this.seen.set(installationId, hashes);
     try {
-      await this.options.redis.set(key, JSON.stringify(value), 'PX', ttl);
+      const generation = await this.generationOf(installationId);
+      const stored = JSON.stringify({ ...value, expiresAt, generation });
+      await this.options.redis.set(key, stored, 'PX', ttl);
     } catch (error) {
       this.logger.warn('list cache write failed', { error: String(error) });
     }
+  }
+
+  private async generationOf(installationId: string): Promise<string> {
+    return (await this.options.redis.get(generationKey(installationId))) ?? '0';
   }
 
   /** Deletes the LRU entries and the Redis keys (6.7). Without a credential hash, every hash this worker saw. */
@@ -166,13 +184,11 @@ export class ListCache {
       for (const method of LIST_METHODS)
         keys.push(redisKeys.listCache(installationId, hash, method));
     }
-    for (const key of this.lru.keys()) {
-      if (
-        key.startsWith(`lc:${installationId}:`) &&
-        (credentialHash === undefined || keys.includes(key))
-      ) {
-        this.lru.delete(key);
-      }
+    if (credentialHash === undefined) {
+      const prefix = `lc:${installationId}:`;
+      for (const key of this.lru.keys()) if (key.startsWith(prefix)) this.lru.delete(key);
+      // This worker knows only the hashes it wrote: the new generation retires every other worker's entries too.
+      await this.options.redis.incr(generationKey(installationId)).catch(() => 0);
     }
     for (const key of keys) this.lru.delete(key);
     if (keys.length > 0) await this.options.redis.del(...keys).catch(() => 0);

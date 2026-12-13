@@ -183,7 +183,7 @@ describe('17.1 route runner: idempotency on a POST', () => {
     expect(JSON.parse(String(await api.redis.get('idem:user-admin:k2'))).headers).toEqual({});
   });
 
-  it('17.1 does not save raw replies or 204 answers', async () => {
+  it('17.1 saves raw replies and 204 answers too, so their replay runs nothing', async () => {
     const raw = postRoute(() => new RouteReply('x', { raw: true }), { mutates: false });
     api = await buildTestApi({ routes: [raw.def] });
     const first = await api.call('admin', 'POST', '/me/password', {
@@ -191,7 +191,7 @@ describe('17.1 route runner: idempotency on a POST', () => {
       body: { a: 1 },
     });
     expect(first.status).toBe(200);
-    expect(await api.redis.get('idem:user-admin:k3')).toBeNull();
+    expect(await api.redis.get('idem:user-admin:k3')).toContain('"body":"x"');
     await api.close();
     const none = postRoute(() => ({ id: 'p' }), { mutates: false, status: 204 });
     api = await buildTestApi({ routes: [none.def] });
@@ -200,7 +200,7 @@ describe('17.1 route runner: idempotency on a POST', () => {
       body: { a: 1 },
     });
     expect(second.status).toBe(204);
-    expect(await api.redis.get('idem:user-admin:k4')).toBeNull();
+    expect(await api.redis.get('idem:user-admin:k4')).toContain('"status":204');
   });
 
   it('17.1 ignores the Idempotency-Key on a GET', async () => {

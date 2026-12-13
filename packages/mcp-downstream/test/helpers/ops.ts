@@ -82,7 +82,7 @@ export const wrappedState = (
       args,
     },
     {
-      now: Math.floor(Date.now() / 1000),
+      nowSeconds: Math.floor(Date.now() / 1000),
       ...(upstreamState === undefined ? {} : { upstreamState }),
     },
   );

@@ -5,7 +5,7 @@ import type { ApiDeps } from '../ports';
 import type { Row } from '../ports/store';
 import type { AutoInstallTarget, autoInstallPreviewSchema } from '../schemas/installations';
 import { CrudService, type ReadCtx, type WriteCtx } from './crud';
-import { orgResource, teamResource } from './resources';
+import { catalogEntryResource, orgResource, teamResource } from './resources';
 
 export const autoInstallPolicies = new CrudService({
   collection: 'auto_install_policies',
@@ -50,7 +50,8 @@ export const createPolicy = async (
   },
 ): Promise<Row> => {
   const entry = await ctx.tx.store.get('catalog_entries', body.catalogEntryId);
-  if (!entry) throw new NotFoundApiError('catalog entry');
+  if (!entry || !ctx.can('seeCatalog', catalogEntryResource(entry)))
+    throw new NotFoundApiError('catalog entry');
   if (entry.status !== 'published') {
     throw new ConflictApiError('only published entries can be auto-installed', {
       code: 'entry_not_published',
@@ -151,7 +152,6 @@ export const computePreview = (policy: PreviewPolicy, data: PreviewData): Previe
   let willInstall = 0;
   let alreadyInstalled = 0;
   let skippedRemoved = 0;
-  const installTargets: string[] = [];
   if (policy.scope === 'team') {
     const teamIds = policy.target.teamIds?.length ? policy.target.teamIds : relevantTeams;
     for (const teamId of new Set(teamIds)) {
@@ -165,17 +165,13 @@ export const computePreview = (policy: PreviewPolicy, data: PreviewData): Previe
       if (entryInstalls.some((i) => i.ownerType === 'user' && i.ownerId === user.id))
         alreadyInstalled += 1;
       else if (policy.mode === 'default' && applied.has(`user:${user.id}`)) skippedRemoved += 1;
-      else {
-        willInstall += 1;
-        installTargets.push(user.id);
-      }
+      else willInstall += 1;
     }
   }
   if (!policy.applyToExisting && policy.scope !== 'team') {
     // New users only: nobody who exists today gets it.
     skippedRemoved += willInstall;
     willInstall = 0;
-    installTargets.length = 0;
   }
   const mustConnect = policy.scope === 'user' && data.needsPerUserSetup ? willInstall : 0;
   const users = matched.length;

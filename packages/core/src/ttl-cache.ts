@@ -33,6 +33,7 @@ export class TtlCache<K, V> {
 
   set(key: K, value: V): void {
     this.entries.delete(key);
+    if (this.max <= 0) return;
     if (this.entries.size >= this.max) {
       const oldest = this.entries.keys().next();
       if (!oldest.done) this.entries.delete(oldest.value);

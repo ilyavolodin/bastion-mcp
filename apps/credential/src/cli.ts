@@ -51,6 +51,8 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
         const request = parseCredentialRequest(await deps.io.readStdin());
         if (!isBastionRequest(request, deps.server())) return 0; // not our host: let other helpers answer
         const token = await deps.getAccessToken();
+        if (/[\r\n\0]/.test(token))
+          throw new CredentialError('the stored access token is malformed');
         deps.io.stdout(`username=x-access-token\npassword=${token}\n`);
         return 0;
       }

@@ -446,7 +446,7 @@ The requestState carries the owner's ID, so the retry can land on any replica an
 
 - **Cancellation.** Closing a modern response stream or a legacy `notifications/cancelled` aborts the operation's `AbortSignal`, which cancels the upstream request through the SDK (stream close upstream for modern, `notifications/cancelled` for legacy and stdio).
 
-**Bastion's listen handler.** The modern adapter routes POSTs with `Mcp-Method: subscriptions/listen` to Bastion's handler before the SDK. It validates headers and `_meta` the same way, records the stream in memory with its principal, endpoint and filter, sends `notifications/subscriptions/acknowledged` with the filter it honors (`resourceSubscriptions` limited to URIs the principal can read), then writes matching notifications tagged with `io.modelcontextprotocol/subscriptionId`. Each worker subscribes once to Redis channel `bastion:listen` and filters events by target before writing. On shutdown it answers the listen request with a `complete` result before closing the stream (graceful closure).
+**Bastion's listen handler.** The modern adapter routes POSTs with `Mcp-Method: subscriptions/listen` to Bastion's handler before the SDK. It validates headers and `_meta` the same way, records the stream in memory with its principal, endpoint and filter, sends `notifications/subscriptions/acknowledged` with the filter it honors (`resourceSubscriptions` limited to URIs the principal can read). The acknowledgement means the filter is live: it is written only after the upstream joins and resource subscriptions are in place (installations in parallel, waiting at most 10 s; a URI the upstream refuses is left out of the filter, and events that arrive in the meantime are sent right after it). Then writes matching notifications tagged with `io.modelcontextprotocol/subscriptionId`. Each worker subscribes once to Redis channel `bastion:listen` and filters events by target before writing. On shutdown it answers the listen request with a `complete` result before closing the stream (graceful closure).
 
 ### 6.7 Caching
 
@@ -670,7 +670,7 @@ The driver is chosen by `BASTION_SANDBOX_DRIVER` (`kubernetes` or `bubblewrap`).
 |  `GET /healthz`  |  any  |  200 when the runner is up; body `{ state }`  | 
 |  `POST /v1/bind`  |  unbound  |  Body `{ token }`. Accepted exactly once; afterwards every request needs `Authorization: Bearer <token>`. Warm-pool sandboxes wait unbound until claimed.  | 
 |  `POST /v1/start`  |  bound  |  Body: runtime, identifier, version, bin, lockfile, args, env, registry settings, egress proxy URL and credential. Streams NDJSON events `{ phase: "installing" or "starting" or "ready" or "failed", detail, elapsedMs }`.  | 
-|  `GET /v1/stdio` (WebSocket, subprotocol `bastion.stdio.v1`)  |  running  |  The MCP stdio channel  | 
+|  `GET /v1/stdio` (WebSocket, subprotocol `bastion.stdio.v1`)  |  running, or bound while an exit is still unreported  |  The MCP stdio channel  | 
 |  `POST /v1/stop`  |  running  |  SIGTERM, then SIGKILL after 5 s  | 
 **Install.** npm: write the lockfile as `npm-shrinkwrap.json` with a generated `package.json`, then `npm ci --prefix /opt/mcp --omit=dev --no-audit --no-fund` plus `--ignore-scripts` unless `allowInstallScripts`; resolve the binary from the package's `bin` field. PyPI: `uv venv /opt/mcp/.venv --python 3.13`, then `uv pip install --require-hashes -r requirements.txt`; the binary is `/opt/mcp/.venv/bin/<bin>`. Without a lockfile (personal installs where policy allows it) the runner installs `identifier@version` directly. Installs use `HTTPS_PROXY` pointed at the egress proxy and the configured mirror (`npm_config_registry`, `UV_INDEX_URL`).
 
@@ -705,7 +705,7 @@ The Helm chart creates, in namespace `bastion-sandboxes`:
 
 **RBAC.** The worker's ServiceAccount has a Role in `bastion-sandboxes` for `sandboxclaims` and `sandboxes` (create, get, list, watch, patch, delete), `sandboxtemplates` and `sandboxwarmpools` (get, list), and `pods`, `pods/log` (get, list). Nothing cluster-wide.
 
-**Garbage collection.** The ui scheduler lists claims and sandboxes labeled by Bastion every 5 minutes and deletes any whose instance is not in Postgres or whose lease expired more than 10 minutes ago.
+**Garbage collection.** The ui scheduler lists claims and sandboxes labeled by Bastion every 5 minutes and deletes any whose instance is not in Postgres or whose lease expired more than 10 minutes ago. In a split deployment the ui role has no sandbox driver, so each worker process runs the same collection on that interval instead.
 
 ### 8.5 Bubblewrap driver (single container)
 
@@ -2011,6 +2011,7 @@ Deployment-level settings come from environment variables (or the same keys in `
 |  `BASTION_PYPI_INDEX_URL`  |  `https://pypi.org/simple`  |  PyPI mirror  | 
 |  `BASTION_OSV_CHECK`  |  `true`  |  Check lockfiles against OSV at test time  | 
 |  `BASTION_CLUSTER_CIDRS`  |  none  |  Pod and service CIDRs the egress proxy always denies  | 
+|  `BASTION_TRUSTED_PROXIES`  |  loopback, link-local and private ranges  |  Peers whose `X-Forwarded-For` is believed: addresses or CIDRs, `none` or `all`. Add the load balancer's ranges when it connects from public addresses  |
 |  `BASTION_PRIVATE_UPSTREAM_CIDRS`  |  none  |  Private ranges admin-authored remote entries may reach  | 
 |  `BASTION_INSECURE_UPSTREAM_HOSTS`  |  none  |  Hosts allowed over plain HTTP (development)  | 
 |  `BASTION_EXTRA_CA_CERTS`  |  none  |  PEM bundle added to outbound trust (sets `NODE_EXTRA_CA_CERTS`)  | 
@@ -2389,7 +2390,7 @@ Two more catalog kinds use the catalog machinery of section 11 (versions, visibi
 
 - Access is per marketplace: a principal outside the audience gets `404` on every channel. Organizations that need different plugin sets per group create one marketplace per group.
 
-- Every change (an item version published, an item added or removed, a policy changed) creates an immutable **release** `N` with the resolved plugin versions. The build is deterministic: one release yields byte-identical files, the same git commit SHA, the same archive digests and the same manifest digests on every replica.
+- Every change (an item version published, an item added or removed, a policy changed) creates an immutable **release** `N` with the resolved plugin versions. The build is deterministic: one release yields byte-identical files, the same git commit SHA, the same archive digests and the same manifest digests on every replica. The release is cut right after the change commits; a scheduler job (`marketplaces:reconcile`, every minute) cuts any release that attempt missed and then pushes the mirror.
 
 - An admin can **promote** a release; promoted releases are what pinned configurations reference (25.7).
 
@@ -2433,7 +2434,7 @@ Bastion serves the git and HTTPS channels itself; the mirror exists only because
 
 **2. HTTPS channel** for Claude Desktop on third-party cloud, which can install without git on the device.
 
-- `GET https://<host>/plugins/<slug>/marketplace.json` returns the Claude manifest with each plugin's source as `{ "source": "archive", "url": "https://<host>/plugins/<slug>/archives/<plugin>-<version>.zip", "sha256": "<hex>" }` (same origin, as Claude Desktop requires). `?release=<N>` serves a specific release; the default is the latest.
+- `GET https://<host>/plugins/<slug>/marketplace.json` returns the Claude manifest with each plugin's source as `{ "source": "archive", "url": "https://<host>/plugins/<slug>/archives/<plugin>-<version>.zip?release=<N>", "sha256": "<hex>" }` (same origin, as Claude Desktop requires). The selector keeps a fetched or pinned manifest pointing at its own release's archives. `?release=<N>` serves a specific release; the default is the latest.
 
 - Archives are deterministic zips (`fflate`, entries sorted, timestamps fixed at 1980-01-01, no extra fields) containing the plugin at the root.
 

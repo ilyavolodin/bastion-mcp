@@ -42,11 +42,9 @@ const encoder = new TextEncoder();
 export const truncateUtf8 = (text: string, maxBytes: number): string => {
   if (maxBytes <= 0) return '';
   if (text.length * 3 <= maxBytes || encoder.encode(text).length <= maxBytes) return text;
-  let end = Math.min(text.length, maxBytes);
-  while (end > 0 && encoder.encode(text.slice(0, end)).length > maxBytes) end -= 1;
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1; // do not leave a lone high surrogate
-  return text.slice(0, end);
+  // `read` counts the UTF-16 units of the whole code points that fit.
+  const { read } = encoder.encodeInto(text, new Uint8Array(maxBytes));
+  return text.slice(0, read);
 };
 
 export const messageFrame = (message: JsonObject): string => JSON.stringify({ t: 'm', d: message });

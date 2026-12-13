@@ -51,6 +51,8 @@ const fetchJson = async (
   } catch (error) {
     throw new RegistryUnavailableError('package registry request failed', { cause: error });
   }
+  // An unread body holds its connection until it is collected.
+  if (!response.ok) await response.body?.cancel().catch(() => undefined);
   if (response.status === 404) throw new RegistryMappingError('package was not found');
   if (!response.ok) {
     throw new RegistryUnavailableError(`package registry answered HTTP ${response.status}`);
@@ -318,6 +320,14 @@ const finish = (candidate: unknown): ServerSpec => {
   }
 };
 
+/** A field name for `raw` that no earlier field took: different names may sanitize to the same one. */
+const freeFieldName = (taken: readonly { name: string }[], raw: string): string => {
+  const base = sanitizeVariableName(raw);
+  let name = base;
+  for (let n = 2; taken.some((f) => f.name === name); n += 1) name = `${base}_${n}`;
+  return name;
+};
+
 const importRemoteSnippet = (
   record: Record<string, unknown>,
   warnings: string[],
@@ -333,7 +343,7 @@ const importRemoteSnippet = (
   const inject: Injection[] = [];
   for (const [name, value] of Object.entries(headers)) {
     if (SECRET_NAME.test(name)) {
-      const field = sanitizeVariableName(name);
+      const field = freeFieldName(fields, name);
       fields.push({ name: field, label: name });
       const bearer = /^bearer\s/i.test(value);
       inject.push({
@@ -403,7 +413,7 @@ export const importFromClientConfig = async (
   const inject: Injection[] = [];
   for (const [name, value] of Object.entries(env)) {
     if (SECRET_NAME.test(name)) {
-      const field = sanitizeVariableName(name);
+      const field = freeFieldName(fields, name);
       fields.push({ name: field, label: name });
       inject.push({ to: 'env', name, value: secretRef(field) });
       warnings.push(`env ${name} was turned into a per-user secret field; its value was discarded`);

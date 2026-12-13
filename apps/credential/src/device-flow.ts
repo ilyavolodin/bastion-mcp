@@ -17,6 +17,14 @@ const discoverySchema = z.object({
   token_endpoint: z.string(),
 });
 
+const onOrigin = (raw: string, origin: string): boolean => {
+  try {
+    return new URL(raw).origin === origin;
+  } catch {
+    return false;
+  }
+};
+
 /** Endpoints of the authorization server at `<server>/oauth` (OIDC discovery, then the defaults). */
 export const discoverEndpoints = async (server: URL, fetchFn: FetchFn): Promise<OAuthEndpoints> => {
   const issuer = `${server.origin}/oauth`;
@@ -28,11 +36,13 @@ export const discoverEndpoints = async (server: URL, fetchFn: FetchFn): Promise<
     if (!response.ok) return fallback;
     const parsed = discoverySchema.safeParse(await response.json());
     if (!parsed.success) return fallback;
-    return {
+    const found = {
       deviceAuthorization:
         parsed.data.device_authorization_endpoint ?? fallback.deviceAuthorization,
       token: parsed.data.token_endpoint,
     };
+    // Refresh tokens are posted here: an endpoint elsewhere, or over plain HTTP, is never used.
+    return Object.values(found).every((url) => onOrigin(url, server.origin)) ? found : fallback;
   } catch {
     return fallback;
   }
@@ -49,7 +59,11 @@ const deviceAuthSchema = z.object({
 export type DeviceAuthorization = z.infer<typeof deviceAuthSchema>;
 
 const tokenSchema = z.object({
-  access_token: z.string().min(1),
+  // Line breaks would add directives to the git credential protocol.
+  access_token: z
+    .string()
+    .min(1)
+    .regex(/^[^\r\n\0]+$/),
   token_type: z.string(),
   expires_in: z.number().positive().optional(),
   refresh_token: z.string().optional(),
@@ -68,6 +82,8 @@ const postForm = async (
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
     body: new URLSearchParams(body).toString(),
+    // A redirect would carry the refresh token or device code to another host.
+    redirect: 'error',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   const json: unknown = await response.json().catch(() => undefined);
@@ -84,8 +100,14 @@ export const requestDeviceAuthorization = async (
     scope: REQUESTED_SCOPE,
   });
   const parsed = deviceAuthSchema.safeParse(json);
-  if (!ok || !parsed.success) {
-    throw new CredentialError('the authorization server refused the device authorization request');
+  const refused = () =>
+    new CredentialError('the authorization server refused the device authorization request');
+  if (!ok || !parsed.success) throw refused();
+  // The person is sent to this link to sign in, so it must be the Bastion server's own.
+  const { origin } = new URL(endpoints.deviceAuthorization);
+  const { verification_uri, verification_uri_complete = verification_uri } = parsed.data;
+  if (![verification_uri, verification_uri_complete].every((link) => onOrigin(link, origin))) {
+    throw refused();
   }
   return parsed.data;
 };
@@ -111,13 +133,13 @@ export const pollForToken = async (
     await deps.sleep(intervalS * 1000);
     if (deps.now() > deadline)
       throw new CredentialError('the device code expired; run the command again');
-    const { json } = await postForm(deps.fetch, endpoints.token, {
+    const { ok, json } = await postForm(deps.fetch, endpoints.token, {
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       device_code: authorization.device_code,
       client_id: CLIENT_ID,
     });
     const token = tokenSchema.safeParse(json);
-    if (token.success) return token.data;
+    if (ok && token.success) return token.data;
     const error = errorSchema.safeParse(json);
     switch (error.success ? error.data.error : undefined) {
       case 'authorization_pending':

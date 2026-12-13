@@ -66,6 +66,8 @@ type Held = {
   uris: Map<string, number>;
   zeroSince?: number | undefined;
   openedFilter?: string | undefined;
+  /** The upstream closed the stream: the next tick opens it again. */
+  dropped?: boolean | undefined;
 };
 
 export type ListenManagerDeps = {
@@ -93,6 +95,8 @@ export class ListenManager {
   /** Keys whose listen could not be opened: no new attempt before `until`; `failures` sets the next delay. */
   private readonly retryAfter = new Map<string, { until: number; failures: number }>();
   private readonly owned = new Map<string, Map<string, number>>();
+  /** The last step queued for each key: taking the lease and opening or reopening its stream never overlap. */
+  private readonly steps = new Map<string, Promise<unknown>>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly clock: Clock;
   private readonly logger: Logger;
@@ -148,7 +152,8 @@ export class ListenManager {
       redisKeys.listenRefs(args.installation.installationId, args.credential.credentialHash),
     );
     this.start();
-    await this.tick();
+    // Only this key: the timer renews the others, and another upstream must not slow this subscriber.
+    await this.tickSerially(key);
     return count;
   }
 
@@ -179,17 +184,52 @@ export class ListenManager {
   /** One pass: renew held leases, take vacant ones that have subscribers, close listens nobody needs (6.6, 21.2). */
   async tick(): Promise<void> {
     const keys = new Set([...this.interests.keys(), ...this.held.keys()]);
-    for (const key of keys) {
-      try {
-        await this.tickKey(key);
-      } catch (error) {
-        this.logger.warn('listen tick failed', { key, error: String(error) });
-      }
-    }
+    // Side by side, so one upstream that is slow to answer does not let the other leases run out.
+    await Promise.all(
+      [...keys].map((key) =>
+        this.steps.has(key) ? this.renewWhileBusy(key) : this.tickSerially(key),
+      ),
+    );
     if (this.interests.size === 0 && this.held.size === 0 && this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
     }
+  }
+
+  /** A step for this key is still running: keep the lease it took and leave the rest to that step. */
+  private async renewWhileBusy(key: string): Promise<void> {
+    const held = this.held.get(key);
+    if (!held) return;
+    const { installation, credential } = held.args;
+    await this.deps.redis
+      .eval(
+        COMPARE_AND_PEXPIRE,
+        1,
+        redisKeys.listenLease(installation.installationId, credential.credentialHash),
+        this.deps.registry.workerId,
+        LEASE_TTL_MS,
+      )
+      .catch((error: unknown) => {
+        this.logger.warn('listen lease renewal failed', { key, error: String(error) });
+      });
+  }
+
+  private async tickSerially(key: string): Promise<void> {
+    try {
+      await this.serially(key, () => this.tickKey(key));
+    } catch (error) {
+      this.logger.warn('listen tick failed', { key, error: String(error) });
+    }
+  }
+
+  private serially<T>(key: string, step: () => Promise<T>): Promise<T> {
+    const run = (this.steps.get(key) ?? Promise.resolve()).then(step, step);
+    this.steps.set(key, run);
+    const forget = () => {
+      if (this.steps.get(key) === run) this.steps.delete(key);
+    };
+    run.then(forget, forget);
+    return run;
   }
 
   private async refsOf(args: ListenArgs): Promise<number> {
@@ -226,6 +266,7 @@ export class ListenManager {
         if (this.clock.now() - held.zeroSince >= this.graceMs) await this.closeHeld(key, true);
       } else {
         held.zeroSince = undefined;
+        if (held.dropped) await this.tryOpen(key, held);
       }
       return;
     }
@@ -245,6 +286,11 @@ export class ListenManager {
     if (got === null) return;
     const entry: Held = { args, uris: new Map() };
     this.held.set(key, entry);
+    await this.tryOpen(key, entry);
+  }
+
+  /** Opens the stream of a held key; on failure the lease is given up and the next attempt waits. */
+  private async tryOpen(key: string, entry: Held): Promise<void> {
     try {
       await this.open(entry);
       this.retryAfter.delete(key);
@@ -308,12 +354,21 @@ export class ListenManager {
     if (entry.subscription && entry.openedFilter === signature) return;
     const previous = entry.subscription;
     const ctx = this.contextFor(entry.args);
-    entry.subscription = await session.listen(filter, { ctx });
+    const opened = await session.listen(filter, { ctx });
+    // Let go of while the upstream was answering (shutdown, lost lease): nothing would ever close it.
+    if (this.held.get(keyOf(entry.args)) !== entry) {
+      await opened.close().catch(() => undefined);
+      return;
+    }
+    entry.subscription = opened;
     entry.openedFilter = signature;
+    entry.dropped = false;
     if (previous) await previous.close().catch(() => undefined);
-    void entry.subscription.closed.then((how) => {
-      if (how === 'remote' && this.held.get(keyOf(entry.args)) === entry)
-        entry.subscription = undefined;
+    void opened.closed.then((how) => {
+      if (how !== 'remote' || entry.subscription !== opened) return;
+      if (this.held.get(keyOf(entry.args)) !== entry) return;
+      entry.subscription = undefined;
+      entry.dropped = true;
     });
   }
 
@@ -403,9 +458,10 @@ export class ListenManager {
         credential.credentialHash,
       );
       if (action === 'add') await this.join(args);
+      else await this.leave(args);
       let holder = await this.deps.redis.get(leaseKey);
       if (holder === null) {
-        await this.tick();
+        await this.tickSerially(key);
         holder = await this.deps.redis.get(leaseKey);
       }
       if (holder === this.deps.registry.workerId || this.held.has(key)) {
@@ -413,7 +469,11 @@ export class ListenManager {
         return;
       }
       const worker = holder ? await this.deps.registry.lookup(holder) : null;
-      if (!worker) throw new Error('no worker holds the upstream listen stream');
+      if (!worker) {
+        // Removing the last subscription with nobody listening upstream leaves nothing to change.
+        if (action === 'remove') return;
+        throw new Error('no worker holds the upstream listen stream');
+      }
       await this.deps.rpc.forwardSubscription(worker.address, key, body, signal);
       return;
     }
@@ -431,7 +491,11 @@ export class ListenManager {
     await this.deps.rpc.forwardSubscription(target.address, target.instanceId, body, signal);
   }
 
-  private async applyHolder(key: string, uri: string, action: 'add' | 'remove'): Promise<void> {
+  private applyHolder(key: string, uri: string, action: 'add' | 'remove'): Promise<void> {
+    return this.serially(key, () => this.changeHeld(key, uri, action));
+  }
+
+  private async changeHeld(key: string, uri: string, action: 'add' | 'remove'): Promise<void> {
     const entry = this.held.get(key);
     if (!entry) return;
     const count = (entry.uris.get(uri) ?? 0) + (action === 'add' ? 1 : -1);
@@ -458,6 +522,7 @@ export class ListenManager {
     const after = Math.max(0, before + (action === 'add' ? 1 : -1));
     if (after === 0) counts.delete(uri);
     else counts.set(uri, after);
+    if (counts.size === 0) this.owned.delete(instanceId);
     if (action === 'add' && before === 0) await live.session.subscribe(uri, { ctx });
     if (action === 'remove' && after === 0 && before > 0)
       await live.session.unsubscribe(uri, { ctx });
@@ -496,6 +561,10 @@ export class ListenManager {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     for (const key of [...this.held.keys()]) await this.closeHeld(key, true);
+    // This worker's subscribers are gone with it: their references must not keep another worker listening.
+    for (const { count, args } of [...this.interests.values()]) {
+      for (let i = 0; i < count; i++) await this.leave(args).catch(() => 0);
+    }
     this.interests.clear();
   }
 }

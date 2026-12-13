@@ -90,6 +90,8 @@ export function ProblemScreen({
           <Button asChild>
             <a href={action.href}>{action.label}</a>
           </Button>
+        ) : action?.onClick ? (
+          <Button onClick={action.onClick}>{action.label}</Button>
         ) : onRetry ? (
           <Button onClick={onRetry}>Try again</Button>
         ) : null}

@@ -319,11 +319,11 @@ const countExisting = async (
   return total;
 };
 
-const insertRows = async (tx: Queryable, table: string, rows: Row[], mode: RestoreMode) => {
+export const insertRows = async (tx: Queryable, table: string, rows: Row[], mode: RestoreMode) => {
   if (rows.length === 0) return;
   const known = new Set(await tableColumns(tx, table));
   // Columns the backup has and this schema still has; anything newer in the schema takes its default.
-  const cols = Object.keys(rows[0] as Row).filter((c) => known.has(c));
+  const cols = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((c) => known.has(c));
   const list = cols.map(quote).join(', ');
   let sql = `INSERT INTO ${quote(table)} (${list}) SELECT ${list} FROM jsonb_populate_recordset(NULL::${quote(table)}, $1::jsonb)`;
   if (mode === 'merge') {

@@ -1,4 +1,5 @@
-import { ORG_ROLES, POLICY_EFFECTS, RISK_LEVELS, TEAM_ROLES } from '@bastion-mcp/core';
+import { isIP } from 'node:net';
+import { isValidCidr, ORG_ROLES, POLICY_EFFECTS, RISK_LEVELS, TEAM_ROLES } from '@bastion-mcp/core';
 import { z } from 'zod';
 import { ALL_ACTIONS, type PolicyAction } from './schema';
 
@@ -174,8 +175,13 @@ const ruleWhenSchema = z.object({
     .object({ from: z.number().int().min(0).max(23), to: z.number().int().min(0).max(24) })
     .optional(),
   weekdays: z.array(z.number().int().min(0).max(6)).optional(),
+  // Cedar skips a policy whose `ip()` argument does not parse, which would silently disable a `forbid`.
   ipCidrs: z
-    .array(z.string().regex(/^[0-9a-fA-F:.]+(\/\d{1,3})?$/, 'not an IP address or CIDR'))
+    .array(
+      z
+        .string()
+        .refine((value) => isIP(value) !== 0 || isValidCidr(value), 'not an IP address or CIDR'),
+    )
     .optional(),
   args: z.array(argConditionSchema).optional(),
 });

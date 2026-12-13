@@ -77,6 +77,17 @@ export function MarkdownPreview({ source }: { source: string }) {
       );
     }
   }
+  // A fence that is never closed still shows its code.
+  if (code) {
+    blocks.push(
+      <pre
+        key={blocks.length}
+        className="m-0 overflow-x-auto rounded-md bg-sunken p-2.5 font-mono text-[12px]"
+      >
+        {code.join('\n')}
+      </pre>,
+    );
+  }
   flushList();
   return <div className="flex flex-col gap-2 text-[14px] leading-[22px]">{blocks}</div>;
 }

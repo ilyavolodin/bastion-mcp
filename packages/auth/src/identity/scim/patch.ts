@@ -131,20 +131,35 @@ const memberIds = (value: unknown): string[] => {
 const MEMBER_FILTER = /^members\[value\s+eq\s+"([^"]+)"\]$/i;
 
 /** Parses Group PATCH operations for the forms Okta and Entra send. */
+/** Operations apply in order, so a later one undoes what an earlier one said about the same member. */
+const addTo = (patch: GroupPatch, ids: string[]): void => {
+  patch.removeMembers = patch.removeMembers.filter((m) => !ids.includes(m));
+  patch.addMembers.push(...ids);
+};
+const removeFrom = (patch: GroupPatch, ids: string[]): void => {
+  patch.addMembers = patch.addMembers.filter((m) => !ids.includes(m));
+  patch.removeMembers.push(...ids);
+};
+const replaceWith = (patch: GroupPatch, ids: string[]): void => {
+  patch.replaceMembers = ids;
+  patch.addMembers = [];
+  patch.removeMembers = [];
+};
+
 export const parseGroupPatch = (ops: readonly PatchOperation[]): GroupPatch => {
   const patch: GroupPatch = { addMembers: [], removeMembers: [], replaceMembers: null };
   for (const op of ops) {
     const path = op.path?.trim();
     const filtered = path ? MEMBER_FILTER.exec(path) : null;
     if (filtered?.[1]) {
-      if (op.op === 'remove') patch.removeMembers.push(filtered[1]);
+      if (op.op === 'remove') removeFrom(patch, [filtered[1]]);
       else throw new ScimError(400, 'filtered member paths only support remove', 'invalidPath');
     } else if (path?.toLowerCase() === 'members') {
-      if (op.op === 'add') patch.addMembers.push(...memberIds(op.value));
+      if (op.op === 'add') addTo(patch, memberIds(op.value));
       else if (op.op === 'remove') {
-        if (op.value === undefined) patch.replaceMembers = [];
-        else patch.removeMembers.push(...memberIds(op.value));
-      } else patch.replaceMembers = memberIds(op.value);
+        if (op.value === undefined) replaceWith(patch, []);
+        else removeFrom(patch, memberIds(op.value));
+      } else replaceWith(patch, memberIds(op.value));
     } else if (path?.toLowerCase() === 'displayname' && op.op !== 'remove') {
       patch.displayName = asString(op.value, 'displayName').trim();
     } else if (
@@ -156,8 +171,8 @@ export const parseGroupPatch = (ops: readonly PatchOperation[]): GroupPatch => {
       const obj = op.value as Record<string, unknown>;
       if (typeof obj.displayName === 'string') patch.displayName = obj.displayName.trim();
       if ('members' in obj) {
-        if (op.op === 'add') patch.addMembers.push(...memberIds(obj.members));
-        else patch.replaceMembers = memberIds(obj.members);
+        if (op.op === 'add') addTo(patch, memberIds(obj.members));
+        else replaceWith(patch, memberIds(obj.members));
       }
     } else if (path) {
       throw new ScimError(400, `unsupported path ${path}`, 'invalidPath');

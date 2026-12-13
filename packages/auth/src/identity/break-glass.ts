@@ -5,6 +5,9 @@ import { IdentityValidationError } from './errors';
 import { base62Encode } from './pat/token';
 import type { OrgRole } from './principal';
 
+/** Argon2id hashing cost grows with input size; 256 characters is far beyond any passphrase. */
+export const MAX_LOCAL_PASSWORD_LENGTH = 256;
+
 export const MIN_LOCAL_PASSWORD_LENGTH = 8;
 
 export type BootstrapDecision =
@@ -97,9 +100,15 @@ export const verifyLocalLogin = async (
   password: string,
 ): Promise<LocalUser | null> => {
   if (!localLoginEnabled(policy)) return null;
+  // Bounded before any hashing: this is unauthenticated, and Argon2 is expensive on purpose.
+  if (password.length > MAX_LOCAL_PASSWORD_LENGTH) return null;
   const user = await deps.users.findByEmail(email.trim().toLowerCase());
   if (!user?.localPasswordHash) {
-    dummyHash ??= hashPassword('bastion-dummy-password');
+    // A failed attempt is not remembered: the next one computes the hash again.
+    dummyHash ??= hashPassword('bastion-dummy-password').catch((error: unknown) => {
+      dummyHash = undefined;
+      throw error;
+    });
     await verifyPassword(await dummyHash, password);
     return null;
   }

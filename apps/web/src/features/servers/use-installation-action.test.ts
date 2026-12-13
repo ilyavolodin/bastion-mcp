@@ -46,19 +46,23 @@ describe('useInstallationAction (18.1)', () => {
     expect(mutate).toHaveBeenCalledTimes(1);
   });
 
+  const fakeTab = () => {
+    const replace = vi.fn();
+    const tab = { opener: window, location: { replace } } as unknown as Window;
+    const open = vi.spyOn(window, 'open').mockReturnValue(tab);
+    return { open, replace, tab };
+  };
+
   it('opens the authorization URL it is given in its own tab', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const { open, replace } = fakeTab();
     const { result } = renderHook(() => useInstallationAction());
     result.current.run(inst('needs_setup'));
     const options = mutate.mock.calls[0]?.[1] as {
       onSuccess: (r: { authorizationUrl: string }) => void;
     };
     options.onSuccess({ authorizationUrl: 'https://auth.example/authorize?x=1' });
-    expect(open).toHaveBeenCalledWith(
-      'https://auth.example/authorize?x=1',
-      '_blank',
-      'noopener,noreferrer',
-    );
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(replace).toHaveBeenCalledWith('https://auth.example/authorize?x=1');
   });
 
   it('takes a person without a key to the connection tab to add one', () => {
@@ -81,8 +85,8 @@ describe('useInstallationAction (18.1)', () => {
   });
 
   it('openAuthorization opens without giving the page to the opened tab', () => {
-    const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    openAuthorization('https://x.example');
-    expect(open).toHaveBeenCalledWith('https://x.example', '_blank', 'noopener,noreferrer');
+    const { tab } = fakeTab();
+    expect(openAuthorization('https://x.example')).toBe(true);
+    expect(tab.opener).toBeNull();
   });
 });

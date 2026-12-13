@@ -14,7 +14,15 @@ import type { FastifyInstance } from 'fastify';
 import { createInstallationLookup } from '../../adapters/auth';
 import { publicOrigin } from '../../config';
 import { connectPage } from '../pages/templates';
-import { ensureCsrf, errorPage, formCsrfOk, sendHtml, sessionPrincipal, type UiDeps } from './util';
+import {
+  ensureCsrf,
+  errorPage,
+  safeReturnTo,
+  sendHtml,
+  sessionCsrfOk,
+  sessionPrincipal,
+  type UiDeps,
+} from './util';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -108,7 +116,7 @@ export const registerConnectRoutes = async (app: FastifyInstance, deps: UiDeps) 
       async (req, reply) => {
         const principal = await sessionPrincipal(deps, req);
         if (!principal) return reply.redirect('/auth/login', 302);
-        if (!formCsrfOk(req, req.body?._csrf)) {
+        if (!(await sessionCsrfOk(deps, req, req.body?._csrf))) {
           return errorPage(reply, 403, 'The form expired. Reload the page and try again.');
         }
         const { installationId } = req.params;
@@ -152,10 +160,13 @@ export const registerConnectRoutes = async (app: FastifyInstance, deps: UiDeps) 
           where: { id: done.installationId },
           select: { origin: true, catalogEntryId: true },
         });
+        const requested = safeReturnTo(done.returnTo, '');
         const target =
           row?.origin === 'test' && row.catalogEntryId
             ? `/catalog/${encodeURIComponent(row.catalogEntryId)}?step=test&run=1`
-            : `/servers/${encodeURIComponent(done.installationId)}?connected=1`;
+            : requested
+              ? `${requested}${requested.includes('?') ? '&' : '?'}connected=1`
+              : `/servers/${encodeURIComponent(done.installationId)}?connected=1`;
         return reply.header('cache-control', 'no-store').redirect(target, 302);
       } catch (error) {
         return upstreamFailure(reply, error);

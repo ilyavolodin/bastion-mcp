@@ -10,11 +10,22 @@ export type StartPhase = (typeof START_PHASES)[number];
 
 const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
 
-export const startRequestSchema = z.object({
+/*
+ * These reach installer command lines, `requirements.in` and file paths, so their shapes are closed: no leading
+ * dash, no whitespace, no path or URL syntax.
+ */
+export const PACKAGE_NAMES = {
+  npm: /^(@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/)?[A-Za-z0-9~][A-Za-z0-9._~-]*$/,
+  pypi: /^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$/,
+} as const;
+const PACKAGE_VERSION = /^[A-Za-z0-9^~=<>*][A-Za-z0-9._+!^~=<>*-]*$/;
+export const BIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+const startRequestShape = z.object({
   runtime: z.enum(['npm', 'pypi']),
   identifier: z.string().min(1).max(256),
-  version: z.string().min(1).max(128),
-  bin: z.string().min(1).max(256).optional(),
+  version: z.string().min(1).max(128).regex(PACKAGE_VERSION),
+  bin: z.string().min(1).max(256).regex(BIN_NAME).optional(),
   lockfile: z
     .object({
       kind: z.enum(['npm-shrinkwrap', 'uv-requirements']),
@@ -35,6 +46,10 @@ export const startRequestSchema = z.object({
     .default({}),
   egress: z.object({ proxyUrl: z.string().url() }),
 });
+export const startRequestSchema = startRequestShape.refine(
+  (r) => PACKAGE_NAMES[r.runtime].test(r.identifier),
+  { path: ['identifier'], message: 'not a package name of this runtime' },
+);
 export type StartRequest = z.infer<typeof startRequestSchema>;
 export type StartRequestInput = z.input<typeof startRequestSchema>;
 

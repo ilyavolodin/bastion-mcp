@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { SandboxStartFailedError } from '@bastion-mcp/core';
 import { HttpRunnerClient, parseRunnerAddress } from '../runner-client';
+import { sleep } from '../sleep';
 import { SANDBOX_TIMEOUTS_MS } from '../timeouts';
 import type {
   IsolationLevel,
@@ -93,24 +94,13 @@ type Jail = {
   exited: Promise<void>;
 };
 
-const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
-  new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
-  });
-
 /** Single-container driver: each sandbox is a `bwrap` jail (8.5). Isolation level `namespaces`. */
 export class BubblewrapDriver implements SandboxDriver {
   readonly name = 'bubblewrap' as const;
   readonly isolation: IsolationLevel = 'namespaces';
   private readonly jails = new Map<string, Jail>();
+  /** Instances whose jail is being set up. */
+  private readonly starting = new Set<string>();
   private availability: Promise<ProbeResult> | undefined;
   private readonly bpf: Buffer;
   private readonly fs: DriverFs;
@@ -142,6 +132,18 @@ export class BubblewrapDriver implements SandboxDriver {
   }
 
   async create(spec: SandboxSpec, signal: AbortSignal): Promise<SandboxHandle> {
+    // Claimed before the first await, so two concurrent starts cannot both set up the same directories.
+    if (this.jails.has(spec.instanceId) || this.starting.has(spec.instanceId))
+      this.fail(spec, 'sandbox already exists for this instance');
+    this.starting.add(spec.instanceId);
+    try {
+      return await this.createJail(spec, signal);
+    } finally {
+      this.starting.delete(spec.instanceId);
+    }
+  }
+
+  private async createJail(spec: SandboxSpec, signal: AbortSignal): Promise<SandboxHandle> {
     const status = await this.status();
     if (status.status === 'unavailable') this.fail(spec, `bubblewrap unavailable: ${status.error}`);
     if (spec.minIsolation && !isolationSatisfies(this.isolation, spec.minIsolation)) {
@@ -150,13 +152,12 @@ export class BubblewrapDriver implements SandboxDriver {
         `catalog entry requires ${spec.minIsolation} isolation; this driver provides ${this.isolation}`,
       );
     }
-    if (this.jails.has(spec.instanceId))
-      this.fail(spec, 'sandbox already exists for this instance');
     const dirs = sandboxDirs(this.options.dataDir, spec.instanceId);
     for (const dir of [dirs.workspace, dirs.home, dirs.mcp, dirs.run]) await this.fs.mkdir(dir);
 
     const egress = await this.options.egress.listenUnix(`${dirs.run}/egress.sock`, spec.instanceId);
     let cgroup: CgroupHandle | undefined;
+    let jailed: { child: ChildProcess; exited: Promise<void> } | undefined;
     try {
       const bwrapArgs = buildBwrapArgs({
         dirs,
@@ -199,6 +200,7 @@ export class BubblewrapDriver implements SandboxDriver {
         });
         child.once('error', () => resolve());
       });
+      jailed = { child, exited };
 
       const address = `unix:${dirs.run}/runner.sock`;
       const runner = this.makeRunner(address);
@@ -218,8 +220,6 @@ export class BubblewrapDriver implements SandboxDriver {
       }
       if (!ready) {
         const earlyExit = exitInfo;
-        child.kill('SIGKILL');
-        await exited;
         throw new Error(
           earlyExit
             ? `jail exited (code ${earlyExit.code}, signal ${earlyExit.signal}): ${tail.trim()}`
@@ -259,6 +259,11 @@ export class BubblewrapDriver implements SandboxDriver {
       });
       return { ref: this.refOf(jail), runner };
     } catch (error) {
+      // A jail that failed any later step (binding, monitoring) must not keep running.
+      if (jailed && jailed.child.exitCode == null) {
+        jailed.child.kill('SIGKILL');
+        await jailed.exited;
+      }
       await egress.close().catch(() => {});
       await cgroup?.remove();
       if (error instanceof SandboxStartFailedError) throw error;

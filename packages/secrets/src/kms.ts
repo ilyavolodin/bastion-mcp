@@ -309,7 +309,10 @@ const memo = <T>(factory: () => Promise<T>): (() => Promise<T>) => {
 const field = (value: unknown, name: string): unknown =>
   typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined;
 
-export const createGcpClient = (load: ModuleLoader = defaultModuleLoader): RawKmsClient => {
+export const createGcpClient = (
+  load: ModuleLoader = defaultModuleLoader,
+  timeoutMs: number = KMS_TIMEOUT_MS,
+): RawKmsClient => {
   const client = memo(async () => {
     const Ctor = requireCtor(
       await load('@google-cloud/kms'),
@@ -322,14 +325,14 @@ export const createGcpClient = (load: ModuleLoader = defaultModuleLoader): RawKm
     async encrypt(keyRef, plaintext, signal) {
       const [res] = (await method(await client(), 'encrypt')(
         { name: keyRef, plaintext },
-        { signal, timeout: KMS_TIMEOUT_MS },
+        { signal, timeout: timeoutMs },
       )) as unknown[];
       return bytes(field(res, 'ciphertext'), 'ciphertext');
     },
     async decrypt(keyRef, ciphertext, signal) {
       const [res] = (await method(await client(), 'decrypt')(
         { name: keyRef, ciphertext },
-        { signal, timeout: KMS_TIMEOUT_MS },
+        { signal, timeout: timeoutMs },
       )) as unknown[];
       return bytes(field(res, 'plaintext'), 'plaintext');
     },
@@ -434,7 +437,7 @@ export const createKmsProvider = (
   if (!key) throw new KmsUnavailableError(`BASTION_KMS_KEY is required for ${config.kms}`);
   switch (config.kms) {
     case 'gcp':
-      return new RemoteKmsProvider('gcp', key, createGcpClient(loader), timeout);
+      return new RemoteKmsProvider('gcp', key, createGcpClient(loader, timeout), timeout);
     case 'aws':
       return new RemoteKmsProvider('aws', key, createAwsClient(loader), timeout);
     case 'azure':

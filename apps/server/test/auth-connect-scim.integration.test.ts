@@ -1,6 +1,8 @@
+import { CSRF_COOKIE } from '@bastion-mcp/auth';
 import { sha256Hex } from '@bastion-mcp/core';
 import { type FakeUpstream, startFakeUpstream } from '@bastion-mcp/testkit';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { createInstallationLookup } from '../src/adapters/auth';
 import { haveDocker } from './helpers/env';
 import {
   ADMIN_EMAIL,
@@ -106,6 +108,37 @@ describe.skipIf(!haveDocker())('9.1 SCIM and 9.6 upstream OAuth pages', () => {
       expect((await h.infra.repos.users.findByEmail('grace@acme.example'))?.status).toBe(
         'deactivated',
       );
+    });
+
+    it('HIGH-31h an IdP connection added after boot governs provisioning', async () => {
+      const connection = await h.infra.repos.idpConnections.create({
+        name: 'Added later',
+        issuer: 'https://idp.acme.example',
+        discoveryUrl: 'https://idp.acme.example/.well-known/openid-configuration',
+        clientId: 'bastion',
+        clientSecretId: (
+          await h.infra.secretStore.put({ scope: 'org', ownerId: null, name: 'idp:later' }, 's')
+        ).id,
+        scopes: ['openid'],
+        emailDomains: ['acme.example'],
+        storeRefreshToken: false,
+        apiScope: null,
+        enterpriseManagedAuth: false,
+        redirectToRoot: false,
+        enabled: true,
+      });
+      // Any connection, even a disabled one, turns the local sign-in of the later tests off.
+      onTestFinished(async () => {
+        await h.infra.db.prisma.idpConnection.delete({ where: { id: connection.id } });
+      });
+      const res = await scim('/Users', {
+        method: 'POST',
+        body: JSON.stringify({
+          schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+          userName: 'mallory@elsewhere.example',
+        }),
+      });
+      expect(res.status).toBe(400);
     });
   });
 
@@ -237,6 +270,40 @@ describe.skipIf(!haveDocker())('9.1 SCIM and 9.6 upstream OAuth pages', () => {
       expect(response.status).toBe(302);
       expect(url).toBe(`${PUBLIC_ORIGIN}/catalog/${entry.id}?step=test&run=1`);
       expect((await h.auth.broker.status(adminId, test.id))?.status).toBe('valid');
+    });
+
+    it('MED-34 the callback goes back to the returnTo of the request, never off this site', async () => {
+      const b = await signIn();
+      const lookup = createInstallationLookup(h.infra);
+      const installation = await lookup.get(installationId);
+      if (!installation) throw new Error('no installation');
+      const landing = async (returnTo: string) => {
+        const { authorizationUrl } = await h.auth.broker.startAuthorization(
+          { type: 'user', id: adminId },
+          installation,
+          { returnTo },
+        );
+        const { url } = await b.follow(authorizationUrl, {}, (next) =>
+          new URL(next).pathname.startsWith('/servers/'),
+        );
+        return url;
+      };
+      expect(await landing(`/servers/${installationId}?tab=connection`)).toContain(
+        `/servers/${installationId}?tab=connection&connected=1`,
+      );
+      expect(await landing('//evil.example/')).toContain(`/servers/${installationId}?connected=1`);
+    });
+
+    it('HIGH-11 a planted CSRF cookie does not pass for the session’s own token', async () => {
+      const b = await signIn();
+      const planted = 'p'.repeat(43);
+      b.jar.set(CSRF_COOKIE, planted);
+      const res = await b.request(`${PUBLIC_ORIGIN}/connect/${installationId}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ _csrf: planted }),
+      });
+      expect(res.status).toBe(403);
     });
 
     it('9.6 another user cannot start the flow for an installation they do not own', async () => {

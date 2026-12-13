@@ -6,6 +6,7 @@ import { pageOfArray } from '../framework/conventions';
 import type { AuthzInput, ResourceChoice } from '../framework/route';
 import type { ApiDeps } from '../ports';
 import type { Page, Row } from '../ports/store';
+import { visiblePage } from './catalog/entries';
 import { CrudService, type ReadCtx, type WriteCtx } from './crud';
 import { catalogEntryResource, orgResource, teamResource } from './resources';
 
@@ -60,16 +61,9 @@ export const listMarketplaces = async (
     sort?: string | undefined;
   },
 ): Promise<Page<Row>> => {
-  const page = await marketplaces.list(ctx, {
-    limit: query.limit,
-    ...(query.cursor ? { cursor: query.cursor } : {}),
-    ...(query.q ? { q: query.q } : {}),
-    ...(query.sort ? { sort: query.sort } : {}),
-  });
-  return {
-    items: page.items.filter((row) => ctx.can('seeCatalog', marketplaceResource(row))),
-    nextCursor: page.nextCursor,
-  };
+  return visiblePage(ctx, 'marketplaces', query, {}, (row) =>
+    ctx.can('seeCatalog', marketplaceResource(row)),
+  );
 };
 
 export const createMarketplace = async (
@@ -117,15 +111,26 @@ export const deleteMarketplace = async (ctx: WriteCtx, id: string): Promise<void
 export const itemId = (marketplaceId: string, entryId: string): string =>
   `${marketplaceId}:${entryId}`;
 
-/** A new release is cut after commit so it sees the committed items (25.4); a failure is retried by the next change. */
+/**
+ * A new release is cut after commit so it sees the committed items (25.4); a failure is made up by the scheduler's
+ * `marketplaces:reconcile`.
+ */
 const publishAfterCommit = (ctx: WriteCtx, marketplaceId: string): void => {
   ctx.tx.afterCommit(async () => {
     try {
       await ctx.deps.plugins.releaseService.publish(marketplaceId, ctx.principal.id);
     } catch {
-      // The items are saved; the next item change or mirror push cuts the release.
+      // The change is saved; reconciliation cuts the release.
     }
   });
+};
+
+/** A version published in the catalog reaches the marketplaces whose item follows the current one (25.4). */
+export const publishFollowers = async (ctx: WriteCtx, entryId: string): Promise<void> => {
+  const items = await ctx.tx.store.find('marketplace_items', { catalogEntryId: entryId });
+  for (const item of items) {
+    if (!item.pinnedVersionId) publishAfterCommit(ctx, String(item.marketplaceId));
+  }
 };
 
 export const putItem = async (
@@ -136,10 +141,18 @@ export const putItem = async (
 ): Promise<Row> => {
   if (!(await ctx.tx.store.get('marketplaces', marketplaceId)))
     throw new NotFoundApiError('marketplace');
-  if (!(await ctx.tx.store.get('catalog_entries', entryId)))
+  const entry = await ctx.tx.store.get('catalog_entries', entryId);
+  // Reported as missing, so that ids of entries the caller cannot see are not confirmed.
+  if (!entry || !ctx.can('seeCatalog', catalogEntryResource(entry)))
     throw new NotFoundApiError('catalog entry');
   const id = itemId(marketplaceId, entryId);
   const existing = await ctx.tx.store.get('marketplace_items', id);
+  if (body.pinnedVersionId && body.pinnedVersionId !== existing?.pinnedVersionId) {
+    const version = await ctx.tx.store.get('catalog_versions', body.pinnedVersionId);
+    if (version?.entryId !== entryId || version.status !== 'published') {
+      throw new ValidationApiError('the pinned version must be a published version of this entry');
+    }
+  }
   const count = (await ctx.tx.store.find('marketplace_items', { marketplaceId })).length;
   const row = await ctx.tx.store.upsert('marketplace_items', id, {
     marketplaceId,
@@ -186,7 +199,7 @@ export const listReleases = async (
   query: { limit: number; cursor?: string | undefined },
 ) => {
   const marketplace = await requirePluginRow(ctx.deps, id);
-  const all = (await ctx.deps.plugins.releases.list(id)).sort((a, b) => b.seq - a.seq);
+  const all = (await ctx.deps.plugins.releases.list(id)).toSorted((a, b) => b.seq - a.seq);
   const page = pageOfArray(all, query);
   return {
     items: page.items.map((r) => ({ ...r, promoted: marketplace.promotedRelease === r.seq })),
@@ -196,7 +209,10 @@ export const listReleases = async (
 
 export const promoteRelease = async (ctx: WriteCtx, id: string, seq: number) => {
   await requirePluginRow(ctx.deps, id);
-  const record = await ctx.deps.plugins.releaseService.promote(id, seq);
+  const record = await ctx.deps.plugins.releases.get(id, seq);
+  if (!record) throw new NotFoundApiError('release');
+  // Written through the request's transaction, so the change and its audit entry stand or fall together.
+  await ctx.tx.store.update('marketplaces', id, { promotedRelease: seq });
   await ctx.tx.audit({
     action: 'marketplace.release.promote',
     targetType: 'marketplace',
@@ -219,7 +235,7 @@ export const putMirror = async (
   body: { provider: 'github' | 'gitlab'; repo: string; branch: string; credentialSecretId: string },
 ) => {
   if (!(await ctx.tx.store.get('marketplaces', id))) throw new NotFoundApiError('marketplace');
-  await ctx.tx.store.update('marketplaces', id, { mirror: body, mirrorStatus: null });
+  const row = await ctx.tx.store.update('marketplaces', id, { mirror: body, mirrorStatus: null });
   await ctx.tx.audit({
     action: 'marketplace.mirror.set',
     targetType: 'marketplace',
@@ -227,7 +243,8 @@ export const putMirror = async (
     diff: { provider: body.provider, repo: body.repo, branch: body.branch },
   });
   ctx.tx.configChanged('marketplaces');
-  return getMirror({ deps: ctx.deps }, id);
+  // What was just written: a read outside the transaction would still show the old mirror.
+  return { mirror: body, status: null, updatedAt: row.updatedAt };
 };
 
 export const pushMirror = async (ctx: WriteCtx, id: string) => {

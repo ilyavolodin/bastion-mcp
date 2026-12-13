@@ -194,8 +194,9 @@ export const listSubregistryServers = (
       e.server.title.toLowerCase().includes(needle) ||
       e.server.description.toLowerCase().includes(needle),
   );
+  const asked = Math.trunc(query.limit ?? DEFAULT_SUBREGISTRY_PAGE_SIZE);
   const pageSize = Math.min(
-    Math.max(1, Math.trunc(query.limit ?? DEFAULT_SUBREGISTRY_PAGE_SIZE)),
+    Math.max(1, Number.isNaN(asked) ? DEFAULT_SUBREGISTRY_PAGE_SIZE : asked),
     MAX_SUBREGISTRY_PAGE_SIZE,
   );
   // The cursor is bound to the visible set, so one from a different caller restarts at the top.

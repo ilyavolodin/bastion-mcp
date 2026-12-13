@@ -278,7 +278,7 @@ function ReviewDetail({ r }: { r: DriftView }) {
         </p>
         <div
           role="region"
-          aria-label="New definition"
+          aria-label="New definition, full JSON"
           // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be reachable by keyboard
           tabIndex={0}
           className="overflow-x-auto"

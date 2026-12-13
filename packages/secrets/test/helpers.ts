@@ -55,8 +55,9 @@ export class MemoryRepo implements SecretRepository {
   async get(key: SecretKey) {
     return this.rows.get(keyOf(key)) ?? null;
   }
-  async put(w: SecretWrite): Promise<SecretMetadata> {
+  async put(w: SecretWrite): Promise<SecretMetadata | null> {
     const prev = this.rows.get(keyOf(w));
+    if (prev && prev.version !== w.version - 1) return null;
     const rec: SecretRecord = {
       ...w,
       createdAt: prev?.createdAt ?? new Date(0),
@@ -83,7 +84,24 @@ export class MemoryRepo implements SecretRepository {
       .slice(0, limit)
       .map((r) => ({ id: r.id, wrappedDek: r.wrappedDek, kekRef: r.kekRef }));
   }
-  async updateWrappedDek(id: string, wrappedDek: Buffer, kekRef: string) {
-    for (const [k, r] of this.rows) if (r.id === id) this.rows.set(k, { ...r, wrappedDek, kekRef });
+  async updateWrappedDek(
+    id: string,
+    wrappedDek: Buffer,
+    kekRef: string,
+    previous?: { wrappedDek: Buffer; kekRef: string },
+  ) {
+    for (const [k, r] of this.rows) {
+      if (r.id !== id) continue;
+      if (previous && !(r.kekRef === previous.kekRef && r.wrappedDek.equals(previous.wrappedDek))) {
+        return false;
+      }
+      this.rows.set(k, { ...r, wrappedDek, kekRef });
+      return true;
+    }
+    return false;
+  }
+  async getWrappedDek(id: string): Promise<WrappedDekRow | null> {
+    const r = [...this.rows.values()].find((row) => row.id === id);
+    return r ? { id, wrappedDek: r.wrappedDek, kekRef: r.kekRef } : null;
   }
 }

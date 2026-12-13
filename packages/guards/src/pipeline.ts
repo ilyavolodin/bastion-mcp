@@ -146,16 +146,22 @@ export const mergeProfiles = (layers: ProfileLayers): EffectiveProfile => {
     }
   }
   const enabled = ordered.filter((p) => p.riskEscalation.enabled);
+  /** The strictest configured value; the default applies only when no layer configures one. */
+  const strictest = (values: number[], fallback: number): number =>
+    values.length > 0 ? Math.min(...values) : fallback;
   return {
     guards,
-    latencyBudgetMs: Math.min(...ordered.map((p) => p.latencyBudgetMs), DEFAULT_LATENCY_BUDGET_MS),
+    latencyBudgetMs: strictest(
+      ordered.map((p) => p.latencyBudgetMs),
+      DEFAULT_LATENCY_BUDGET_MS,
+    ),
     maxScanBytes: Math.min(...ordered.map((p) => p.maxScanBytes), Number.MAX_SAFE_INTEGER),
     onOversize: ordered.some((p) => p.onOversize === 'block') ? 'block' : 'scanPrefix',
     riskEscalation: {
       enabled: enabled.length > 0,
-      threshold: Math.min(
-        ...enabled.map((p) => p.riskEscalation.threshold),
-        RISK_ESCALATION_THRESHOLD * 100,
+      threshold: strictest(
+        enabled.map((p) => p.riskEscalation.threshold),
+        RISK_ESCALATION_THRESHOLD,
       ),
       action: enabled.some((p) => p.riskEscalation.action === 'block') ? 'block' : 'confirm',
     },
@@ -548,7 +554,7 @@ export class GuardPipeline {
       if (budget.aborted) fire();
       else budget.addEventListener('abort', fire, { once: true });
     });
-    return Promise.race([this.evaluate(g, input, segments, signal), timedOut]);
+    return Promise.race([this.evaluate(g, input, segments, signal, budget), timedOut]);
   }
 
   private failed(
@@ -556,6 +562,7 @@ export class GuardPipeline {
     input: PipelineInput,
     error: unknown,
     started: number,
+    late?: AbortSignal,
   ): InstanceOutcome {
     const finding = errorFinding(g, error);
     const action = finding.action ?? 'warn';
@@ -569,13 +576,14 @@ export class GuardPipeline {
       mode: g.mode,
       error: typeof finding.details?.reason === 'string' ? finding.details.reason : 'error',
     };
-    this.observe(record);
+    this.observe(record, late);
     return { resolved: [{ guard: g.instanceId, type: g.type, finding, action }], record };
   }
 
-  private observe(record: GuardResultRecord): void {
+  /** `late` is the budget of an evaluation: once spent, its timeout has already been counted. */
+  private observe(record: GuardResultRecord, late?: AbortSignal): void {
     const { metrics } = this.deps;
-    if (metrics === undefined) return;
+    if (metrics === undefined || late?.aborted) return;
     try {
       metrics.evaluation({
         guard: record.guard,
@@ -594,6 +602,7 @@ export class GuardPipeline {
     input: PipelineInput,
     segments: GuardInput['segments'],
     signal: AbortSignal,
+    budget?: AbortSignal,
   ): Promise<InstanceOutcome> {
     const started = this.now();
     const guard = this.byType.get(g.type);
@@ -651,10 +660,10 @@ export class GuardPipeline {
         ...(scores.length > 0 ? { score: Math.max(...scores) } : {}),
         ...(version === undefined ? {} : { modelVersion: version }),
       };
-      this.observe(record);
+      this.observe(record, budget);
       return { resolved, record };
     } catch (error) {
-      return this.failed(g, input, error, started);
+      return this.failed(g, input, error, started, budget);
     }
   }
 

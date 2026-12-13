@@ -40,7 +40,7 @@ export type ScimServiceDeps = {
   /** `https://<host>`, for `meta.location`. */
   baseUrl: string;
   /** The IdP connection SCIM provisions for (domain restriction and rule scope); null when unset. */
-  connection?: IdpConnection | null;
+  connection?: IdpConnection | null | (() => Promise<IdpConnection | null>);
   clock?: Clock;
   newId?: () => string;
   /** Receives unexpected failures (the response stays a generic 500). */
@@ -82,18 +82,22 @@ const splitName = (displayName: string): { given: string | null; family: string 
 export class ScimService {
   private readonly clock: Clock;
   private readonly newId: () => string;
-  private readonly connection: IdpConnection | null;
+  private connection: IdpConnection | null = null;
 
   constructor(private readonly deps: ScimServiceDeps) {
     this.clock = deps.clock ?? systemClock;
     this.newId = deps.newId ?? (() => coreNewId());
-    this.connection = deps.connection ?? null;
+    if (typeof deps.connection !== 'function') this.connection = deps.connection ?? null;
   }
 
   /** Handles one request below `/scim/v2`; never throws, errors become SCIM error responses. */
   async handle(req: ScimRequest): Promise<ScimResponse> {
     try {
       await this.authenticate(req.headers);
+      // Read per request, so a connection changed after boot governs the next one.
+      if (typeof this.deps.connection === 'function') {
+        this.connection = await this.deps.connection();
+      }
       return await this.route(req);
     } catch (e) {
       if (e instanceof ScimError) return this.json(e.status, scimErrorBody(e));
@@ -281,7 +285,7 @@ export class ScimService {
     const events: ProvisioningEvent[] = deactivating
       ? [{ type: 'user.deactivated', userId: record.id }]
       : [];
-    if (Object.keys(changes).length > 0) {
+    if (Object.keys(changes).length > 0 || events.length > 0) {
       await this.deps.store.applyPlans([
         userOnlyPlan({ kind: 'update', id: record.id, changes }, events),
       ]);
@@ -326,9 +330,9 @@ export class ScimService {
       case 'PATCH': {
         const p = parseGroupPatch(parsePatchOps(req.body));
         const current = group.members.map((m) => m.id);
-        const target =
-          p.replaceMembers ??
-          [...new Set([...current, ...p.addMembers])].filter((m) => !p.removeMembers.includes(m));
+        const target = [...new Set([...(p.replaceMembers ?? current), ...p.addMembers])].filter(
+          (m) => !p.removeMembers.includes(m),
+        );
         return this.changeGroup(group, {
           ...(p.displayName === undefined ? {} : { displayName: p.displayName }),
           target,

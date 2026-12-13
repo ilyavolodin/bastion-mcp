@@ -18,6 +18,8 @@ export type SchedulerDeps = {
   driver?: SandboxDriver | undefined;
   /** Pushes the latest release of a marketplace to its mirror (25.5); `MirrorPusher.push`. */
   pushMirror?: (marketplaceId: string) => Promise<unknown>;
+  /** Cuts a release when what the marketplace resolves to differs from its latest one (25.4). */
+  publishMarketplace?: (marketplaceId: string) => Promise<{ created: boolean }>;
   /** Called after keys rotated, so this process reloads its keyrings immediately. */
   onKeysRotated?: () => Promise<void>;
   timing?: {

@@ -60,6 +60,12 @@ function RequestDialog({ pending, onClose }: { pending: Pending | null; onClose:
   const create = useCreateInstallRequest();
   const [justification, setJustification] = React.useState('');
   const [error, setError] = React.useState<string | undefined>();
+  // Each request starts empty: nothing typed for another server carries over.
+  React.useEffect(() => {
+    if (!pending) return;
+    setJustification('');
+    setError(undefined);
+  }, [pending]);
   const server = pending?.server;
   return (
     <Dialog open={pending !== null} onOpenChange={(o) => !o && onClose()}>
@@ -191,6 +197,8 @@ function ServerCard({
                   } else if (err instanceof ApiError && err.isForbidden) {
                     onBlocked();
                     toast.error(err.detail || 'Blocked by registry policy');
+                  } else {
+                    toast.error(submitError(err));
                   }
                 },
               })
@@ -214,6 +222,11 @@ function RejectDialog({
   const reject = useRejectRequest();
   const [reason, setReason] = React.useState('');
   const [error, setError] = React.useState<string | undefined>();
+  React.useEffect(() => {
+    if (!request) return;
+    setReason('');
+    setError(undefined);
+  }, [request]);
   return (
     <Dialog open={request !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent

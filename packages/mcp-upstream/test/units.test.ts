@@ -446,7 +446,7 @@ describe('7.5 reading every page of an upstream list', () => {
     let calls = 0;
     const out = await readAllPages(async () => {
       calls += 1;
-      return { tools: Array.from({ length: 3000 }, (_, i) => i), nextCursor: 'more' };
+      return { tools: Array.from({ length: 3000 }, (_, i) => i), nextCursor: `more-${calls}` };
     }, 'tools');
     expect(out.items).toHaveLength(MAX_LIST_ITEMS_PER_INSTALLATION);
     expect(out.truncated).toBe(true);

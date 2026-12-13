@@ -50,18 +50,37 @@ const familyOf = (ip: string): Family | null => {
   return v === 4 ? 'ipv4' : v === 6 ? 'ipv6' : null;
 };
 
-/** Returns the embedded IPv4 of an IPv4-mapped IPv6 literal (`::ffff:a.b.c.d` or `::ffff:7f00:1`). */
+/** The canonical (lowercase, compressed) spelling of an IPv6 literal, without its zone; other input is returned as is. */
+const canonicalIpv6 = (ip: string): string => {
+  const bare = ip.split('%', 1)[0] as string;
+  return isIP(bare) === 6 ? new URL(`http://[${bare}]`).hostname.slice(1, -1) : ip;
+};
+
+/** The eight 16-bit groups of a canonical IPv6 address. */
+const ipv6Groups = (address: string): number[] => {
+  const [head = '', tail] = address.split('::');
+  const parse = (part: string) =>
+    part === '' ? [] : part.split(':').map((g) => Number.parseInt(g, 16));
+  const left = parse(head);
+  if (tail === undefined) return left;
+  const right = parse(tail);
+  return [...left, ...Array<number>(8 - left.length - right.length).fill(0), ...right];
+};
+
+/** First six groups of the prefixes that carry an IPv4 address: mapped, translated and NAT64. */
+const IPV4_CARRIERS = ['0,0,0,0,0,65535', '0,0,0,0,65535,0', '100,65435,0,0,0,0'];
+
+/**
+ * The canonical form of an address: an IPv6 literal that embeds an IPv4 one (`::ffff:a.b.c.d`, `::ffff:0:a.b.c.d`,
+ * `64:ff9b::a.b.c.d`, in any spelling) becomes that IPv4; any other IPv6 literal is compressed and lowercased.
+ */
 const unmap = (ip: string): string => {
-  const lower = ip.toLowerCase();
-  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(lower);
-  if (dotted) return dotted[1] as string;
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower);
-  if (hex) {
-    const hi = Number.parseInt(hex[1] as string, 16);
-    const lo = Number.parseInt(hex[2] as string, 16);
-    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
-  }
-  return ip;
+  const canonical = canonicalIpv6(ip);
+  if (isIP(canonical) !== 6) return canonical;
+  const groups = ipv6Groups(canonical);
+  if (!IPV4_CARRIERS.includes(groups.slice(0, 6).join(','))) return canonical;
+  const [hi, lo] = groups.slice(6) as [number, number];
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
 };
 
 /** Classifies a literal IP. Unparseable input is `reserved`, so callers fail closed. */
@@ -101,14 +120,26 @@ export const normalizeIpLiteral = (host: string): string | null => {
   return [24, 16, 8, 0].map((shift) => Math.floor(value / 2 ** shift) % 256).join('.');
 };
 
+type Cidr = { net: string; prefix: number; family: Family };
+
+/** `address/prefix` with a prefix that fits the family; null for anything else. */
+const parseCidr = (cidr: string): Cidr | null => {
+  const [net, prefix, ...rest] = cidr.split('/');
+  const family = net ? familyOf(net) : null;
+  if (!net || !family || rest.length > 0 || !/^\d{1,3}$/.test(prefix ?? '')) return null;
+  const bits = Number(prefix);
+  return bits <= (family === 'ipv4' ? 32 : 128) ? { net, prefix: bits, family } : null;
+};
+
+export const isValidCidr = (cidr: string): boolean => parseCidr(cidr) !== null;
+
 export const ipInCidr = (ip: string, cidr: string): boolean => {
-  const [net, prefix] = cidr.split('/');
+  const parsed = parseCidr(cidr);
   const address = unmap(ip);
   const family = familyOf(address);
-  const netFamily = net ? familyOf(net) : null;
-  if (!family || !net || !netFamily || family !== netFamily || prefix === undefined) return false;
+  if (!parsed || family !== parsed.family) return false;
   const list = new BlockList();
-  list.addSubnet(net, Number(prefix), netFamily);
+  list.addSubnet(parsed.net, parsed.prefix, parsed.family);
   return list.check(address, family);
 };
 
@@ -119,7 +150,8 @@ export type AddressPolicy = {
   clusterCidrs?: readonly string[];
 };
 
-const METADATA_ADDRESSES = ['169.254.169.254', 'fd00:ec2::254'] as const;
+/** In canonical form: `unmap` reduces every spelling to these. */
+const METADATA_ADDRESSES: readonly string[] = ['169.254.169.254', 'fd00:ec2::254'];
 
 const CLASS_WORDS: Partial<Record<AddressClass, string>> = {
   loopback: 'this machine itself (loopback)',
@@ -129,8 +161,7 @@ const CLASS_WORDS: Partial<Record<AddressClass, string>> = {
   ula: 'a private network address',
 };
 
-export const isMetadataAddress = (ip: string): boolean =>
-  METADATA_ADDRESSES.includes(unmap(ip) as (typeof METADATA_ADDRESSES)[number]);
+export const isMetadataAddress = (ip: string): boolean => METADATA_ADDRESSES.includes(unmap(ip));
 
 /** The kind of a refused address, in words (`a private network address`). */
 export const describeAddressKind = (address: string): string =>
@@ -154,7 +185,7 @@ export const blockedAddressMessage = (label: string, address: string): string =>
 /** True when connecting to the resolved address must be refused (8.8). */
 export const isAddressDenied = (ip: string, policy: AddressPolicy): boolean => {
   const address = unmap(ip);
-  if (METADATA_ADDRESSES.includes(address as (typeof METADATA_ADDRESSES)[number])) return true;
+  if (METADATA_ADDRESSES.includes(address)) return true;
   if (policy.clusterCidrs?.some((cidr) => ipInCidr(address, cidr))) return true;
   if (classifyAddress(address) === 'public') return false;
   return !policy.allowCidrs?.some((cidr) => ipInCidr(address, cidr));
@@ -172,11 +203,14 @@ const HOSTNAME =
 /** Parses `host[:port]`, `*.suffix[:port]` or a CIDR; returns null for anything else. */
 export const tryParseEgressRule = (raw: string): EgressRule | null => {
   const value = raw.trim().toLowerCase();
-  if (value.includes('/')) {
-    const [net, prefix] = value.split('/') as [string, string];
-    const family = familyOf(net);
-    const max = family === 'ipv4' ? 32 : family === 'ipv6' ? 128 : -1;
-    return /^\d+$/.test(prefix) && Number(prefix) <= max ? { kind: 'cidr', cidr: value } : null;
+  if (value.includes('/')) return isValidCidr(value) ? { kind: 'cidr', cidr: value } : null;
+  if (familyOf(value) === 'ipv6') return { kind: 'host', host: value, port: undefined };
+  const bracketed = /^\[([^\]]*)\](?::(\d{1,5}))?$/.exec(value);
+  if (bracketed) {
+    const host = bracketed[1] as string;
+    const port = bracketed[2] === undefined ? undefined : Number(bracketed[2]);
+    const valid = familyOf(host) === 'ipv6' && (port === undefined || (port >= 1 && port <= 65535));
+    return valid ? { kind: 'host', host, port } : null;
   }
   const portMatch = /^(.*?)(?::(\d{1,5}))?$/.exec(value);
   const hostPart = portMatch?.[1] ?? '';
@@ -206,7 +240,7 @@ export const matchEgressRule = (
   rules: readonly string[],
   options: { protocol: 'connect' | 'http' },
 ): boolean => {
-  const target = host.toLowerCase();
+  const target = host.toLowerCase().replace(/^\[|\]$/g, '');
   const defaultPort = options.protocol === 'connect' ? 443 : 80;
   return rules.some((raw) => {
     const rule = tryParseEgressRule(raw);

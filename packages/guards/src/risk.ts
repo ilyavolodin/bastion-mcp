@@ -55,6 +55,21 @@ export const loadRisk = async (
   }
 };
 
+/** The last pending update per store and pair, so that read-modify-write updates take turns. */
+const pending = new WeakMap<RiskStore, Map<string, Promise<unknown>>>();
+
+const inTurn = <T>(store: RiskStore, key: string, work: () => Promise<T>): Promise<T> => {
+  const queue = pending.get(store) ?? new Map<string, Promise<unknown>>();
+  pending.set(store, queue);
+  const next = (queue.get(key) ?? Promise.resolve()).then(work, work);
+  queue.set(key, next);
+  const forget = () => {
+    if (queue.get(key) === next) queue.delete(key);
+  };
+  next.then(forget, forget);
+  return next;
+};
+
 export const recordRisk = async (
   store: RiskStore,
   principalId: string,
@@ -64,9 +79,12 @@ export const recordRisk = async (
 ): Promise<RiskState | null> => {
   if (delta <= 0) return null;
   try {
-    const next = addRisk(await store.get(principalId, clientId), delta, now);
-    await store.set(principalId, clientId, next);
-    return next;
+    if (store.add) return await store.add(principalId, clientId, delta, now);
+    return await inTurn(store, JSON.stringify([principalId, clientId]), async () => {
+      const next = addRisk(await store.get(principalId, clientId), delta, now);
+      await store.set(principalId, clientId, next);
+      return next;
+    });
   } catch {
     return null;
   }

@@ -86,9 +86,9 @@ export const createScheduler = (infra: Infra, deps: SchedulerDeps = {}): Schedul
     retryMs: deps.timing?.leaderRetryMs ?? SCHEDULER_LEADER_RETRY_MS,
     keepaliveMs: deps.timing?.keepaliveMs ?? SCHEDULER_KEEPALIVE_MS,
     log: (message, fields) => infra.logger.info(fields ?? {}, message),
-    async onGained() {
+    async onGained(term) {
       await getUtils();
-      runner = await run({
+      const started = await run({
         pgPool,
         concurrency: 2,
         noHandleSignals: true,
@@ -97,9 +97,22 @@ export const createScheduler = (infra: Infra, deps: SchedulerDeps = {}): Schedul
         taskList,
         ...(crontab ? { crontab } : {}),
       });
-      runner.promise.catch((error: unknown) =>
-        infra.logger.warn({ err: errorMessage(error) }, 'job runner stopped'),
-      );
+      // The lock may be gone by now: `onLost` found no runner to stop, so this one must not live on.
+      if (!term.isCurrent()) {
+        await started.kill('scheduler leadership lost');
+        return;
+      }
+      runner = started;
+      // A runner that dies while the lock holds would leave no replica running jobs: give the lock up.
+      const died = async (error?: unknown): Promise<void> => {
+        if (runner !== started) return;
+        infra.logger.warn(
+          error === undefined ? {} : { err: errorMessage(error) },
+          'job runner stopped',
+        );
+        await term.relinquish();
+      };
+      started.promise.then(() => died(), died);
     },
     async onLost() {
       const r = runner;

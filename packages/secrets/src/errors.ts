@@ -19,3 +19,9 @@ export class SecretNotFoundError extends BastionError {
     super('SECRET_NOT_FOUND', message, { httpStatus: 404 });
   }
 }
+
+export class SecretConflictError extends BastionError {
+  constructor(message = 'the secret is being changed by someone else; try again') {
+    super('CONFLICT', message, { httpStatus: 409 });
+  }
+}

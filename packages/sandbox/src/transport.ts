@@ -55,6 +55,8 @@ export class SandboxStdioTransport implements SdkTransport {
         this.onerror?.(
           new Error(`sandboxed server exited (code ${exit.code}, signal ${exit.signal})`),
         );
+        // The socket outlives the process unless it is closed here: `close()` is a no-op once finished.
+        void this.channel.close().catch(() => undefined);
         this.finish();
       },
       onclose: ({ code }) => {

@@ -1,17 +1,7 @@
+import { installNeedsSetup } from '@bastion-mcp/core';
 import type { CatalogInstallPort } from '@bastion-mcp/mcp-downstream';
 import { resolveCatalogRoute } from '@bastion-mcp/plugins';
 import type { Infra } from '../../infra';
-
-type FormLike = { variables?: { required?: boolean; default?: unknown }[]; secrets?: unknown[] };
-
-/** An entry needs setup when the install form has a required variable without default or any user secret (11.4). */
-const entryNeedsSetup = (form: unknown): boolean => {
-  const f = (form ?? {}) as FormLike;
-  const missingVariable = (f.variables ?? []).some(
-    (v) => v.required === true && v.default === undefined,
-  );
-  return missingVariable || (f.secrets ?? []).length > 0;
-};
 
 const visibleTo = (
   entry: { visibility: { org: boolean; teamIds: string[]; userIds: string[] } },
@@ -57,7 +47,7 @@ export const createCatalogInstallPort = (infra: Infra): CatalogInstallPort => ({
       ...(own ? { ownInstallation: { id: own.id, state: own.status } } : {}),
       ...(team ? { teamInstallation: { id: team.id, state: team.status } } : {}),
       visible: version !== null && visibleTo(entry, principal),
-      needsSetup: version ? entryNeedsSetup(version.installForm) : false,
+      needsSetup: version ? installNeedsSetup(version.serverSpec, version.installForm) : false,
     });
     switch (route.action) {
       case 'existing':

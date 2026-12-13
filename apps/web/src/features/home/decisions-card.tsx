@@ -40,11 +40,15 @@ export function DecisionsCard() {
   const nRequests = requests.data?.length ?? 0;
   const nDrift = drift.data?.length ?? 0;
   const nApprovals = approvals.data?.length ?? 0;
+  // "Nothing" is only said once every list that applies has answered.
+  const loading = [requests, drift, approvals].some((q) => q.isLoading);
   const empty = nRequests + nDrift + nApprovals === 0;
   return (
     <Card aria-label="Needs your decision" className="min-w-0 flex-[1_1_340px] gap-1">
       <CardHeader title="Needs your decision" className="mb-2" />
-      {empty ? (
+      {empty && loading ? (
+        <p className="m-0 py-6 text-center text-muted">Loading…</p>
+      ) : empty ? (
         <p className="m-0 py-6 text-center text-muted">Nothing is waiting for you.</p>
       ) : (
         <ul className="m-0 list-none p-0">

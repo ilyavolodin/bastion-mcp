@@ -53,30 +53,54 @@ export const deriveToolFlags = (
 });
 
 const tagValue = (value: unknown): string | null => {
-  if (typeof value === 'string') return value.slice(0, MAX_TAG_VALUE_LENGTH);
+  if (typeof value === 'string') return value;
   if (typeof value === 'boolean') return String(value);
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (typeof value === 'bigint') return value.toString();
   return null;
 };
 
+/** Which argument names the policies in play read: a set, or `'all'` when a policy computes the name. */
+export type ReferencedTags = ReadonlySet<string> | 'all';
+
 /**
  * The per-call `ToolCall` entity (10.2): top-level scalar arguments become String tags; strings are capped
  * at 256 characters; objects, arrays and null are not visible to policies.
+ *
+ * The count and name limits bound what unread arguments cost; an argument a policy reads is never dropped, or
+ * decoy keys would step around a `forbid` rule. `whole` keeps read values uncut (see `isTagCut`).
  */
-export const buildToolCallEntity = (args: Record<string, unknown> | undefined): EntityJson => {
+export const buildToolCallEntity = (
+  args: Record<string, unknown> | undefined,
+  referenced: ReferencedTags = new Set(),
+  options: { whole?: boolean } = {},
+): EntityJson => {
   const tags: Record<string, string> = {};
   let count = 0;
   for (const [name, value] of Object.entries(args ?? {})) {
-    if (count >= MAX_TAGS) break;
-    if (name.length === 0 || name.length > MAX_TAG_NAME_LENGTH) continue;
+    const read = referenced === 'all' || referenced.has(name);
+    if (!read && (count >= MAX_TAGS || name.length === 0 || name.length > MAX_TAG_NAME_LENGTH)) {
+      continue;
+    }
     const tag = tagValue(value);
     if (tag === null) continue;
-    tags[name] = tag;
-    count += 1;
+    tags[name] = read && options.whole ? tag : tag.slice(0, MAX_TAG_VALUE_LENGTH);
+    if (!read) count += 1;
   }
   return { ...entity('ToolCall', TOOL_CALL_ENTITY_ID, {}, []), tags };
 };
+
+/** Whether an argument a policy reads is longer than its tag, so the cap alone could hide a `forbid` match. */
+export const isTagCut = (
+  args: Record<string, unknown> | undefined,
+  referenced: ReferencedTags,
+): boolean =>
+  Object.entries(args ?? {}).some(
+    ([name, value]) =>
+      typeof value === 'string' &&
+      value.length > MAX_TAG_VALUE_LENGTH &&
+      (referenced === 'all' || referenced.has(name)),
+  );
 
 // --- context -----------------------------------------------------------------------------------------
 

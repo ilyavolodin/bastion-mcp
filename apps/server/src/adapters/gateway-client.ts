@@ -23,6 +23,7 @@ export const mintAccessToken = async (
   infra: Infra,
   auth: Pick<AuthServices, 'keyStore'>,
   principalId: string,
+  principalType: Principal['type'] = 'user',
 ): Promise<string> => {
   const keys = await auth.keyStore.listSigningKeys('as');
   const now = infra.clock.now();
@@ -33,7 +34,7 @@ export const mintAccessToken = async (
   if (!active) throw new Error('no usable signing key');
   const jwk = await auth.keyStore.loadSigningPrivateKey(active.kid);
   const key = await importJWK(jwk as never, 'ES256');
-  return new SignJWT({ scope: 'mcp', client_id: UI_CLIENT_ID, 'bastion:pt': 'user' })
+  return new SignJWT({ scope: 'mcp', client_id: UI_CLIENT_ID, 'bastion:pt': principalType })
     .setProtectedHeader({ alg: 'ES256', kid: active.kid, typ: 'at+jwt' })
     .setSubject(principalId)
     .setIssuer(infra.config.urls.issuer)
@@ -74,11 +75,14 @@ export const effectiveSlugOf = async (infra: Infra, installationId: string): Pro
 /** Connects the MCP client to one installation endpoint of this deployment as `principalId`. */
 export const connectAsPrincipal = async (
   infra: Infra,
-  auth: Pick<AuthServices, 'keyStore'>,
+  auth: Pick<AuthServices, 'keyStore' | 'principalStore'>,
   principalId: string,
   slug: string,
+  signal?: AbortSignal,
 ): Promise<Client> => {
-  const token = await mintAccessToken(infra, auth, principalId);
+  // The verifier refuses a token whose principal type differs from the record's.
+  const record = await auth.principalStore.getPrincipal(principalId);
+  const token = await mintAccessToken(infra, auth, principalId, record?.type);
   const client = new Client({ name: UI_CLIENT_ID, version: serverVersion(infra.config) }, {
     capabilities: {},
     versionNegotiation: { mode: 'auto' },
@@ -90,6 +94,6 @@ export const connectAsPrincipal = async (
       ...(infra.options.fetch ? { fetch: infra.options.fetch } : {}),
     } as never,
   );
-  await client.connect(transport);
+  await client.connect(transport, signal ? { signal } : undefined);
   return client;
 };

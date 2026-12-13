@@ -82,7 +82,8 @@ export const startFakeRegistry = async (): Promise<FakeRegistry> => {
       }
       send(404, { error: 'not found' });
     };
-    if (delay > 0) setTimeout(respond, delay);
+    // A pending delayed reply must not keep the test process alive.
+    if (delay > 0) setTimeout(respond, delay).unref();
     else respond();
   });
 

@@ -22,6 +22,9 @@ const FENCED_INJECTION = /^[ \t]*```!/m;
 const segments = (path: string): string[] => path.split('/');
 const basename = (path: string): string => segments(path).at(-1) ?? path;
 
+/** `path` as a case-insensitive client filesystem (macOS, Windows) sees it. */
+const folded = (path: string): string => path.toLowerCase();
+
 const isHookPath = (path: string): boolean => {
   if (basename(path) === 'hooks.json') return true;
   const parts = segments(path);
@@ -52,6 +55,12 @@ const skillMdReason = (text: string): string | undefined => {
   return undefined;
 };
 
+/** Whether an `mcpServers` map entry runs a local process. */
+const isLocalServer = (server: unknown): boolean =>
+  typeof server === 'object' &&
+  server !== null &&
+  ('command' in server || (server as { type?: unknown }).type === 'stdio');
+
 const declaresStdioServer = (text: string): boolean => {
   let data: unknown;
   try {
@@ -62,12 +71,7 @@ const declaresStdioServer = (text: string): boolean => {
   if (typeof data !== 'object' || data === null) return false;
   const servers = (data as { mcpServers?: unknown }).mcpServers;
   if (typeof servers !== 'object' || servers === null) return false;
-  return Object.values(servers).some(
-    (s) =>
-      typeof s === 'object' &&
-      s !== null &&
-      ('command' in s || (s as { type?: unknown }).type === 'stdio'),
-  );
+  return Object.values(servers).some(isLocalServer);
 };
 
 /** Classifies one file (25.2). The first matching reason wins. */
@@ -80,13 +84,14 @@ export const classifyFile = (file: PluginFile): ClassifiedFile => {
   if (file.mode === 'executable') return executable('has the exec bit');
   if (file.content[0] === 0x23 && file.content[1] === 0x21)
     return executable('starts with a shebang');
-  if (segments(file.path).includes('scripts')) return executable('lives under scripts/');
-  if (isHookPath(file.path)) return executable('hook definition');
-  const name = basename(file.path);
-  if (name === 'SKILL.md' || name === '.mcp.json' || name === 'mcp.json') {
+  const path = folded(file.path);
+  if (segments(path).includes('scripts')) return executable('lives under scripts/');
+  if (isHookPath(path)) return executable('hook definition');
+  const name = basename(path);
+  if (name === 'skill.md' || name === '.mcp.json' || name === 'mcp.json') {
     const text = decodeUtf8(file.content);
     if (text !== undefined) {
-      if (name === 'SKILL.md') {
+      if (name === 'skill.md') {
         const reason = skillMdReason(text);
         if (reason) return executable(reason);
       } else if (declaresStdioServer(text)) {
@@ -115,15 +120,30 @@ export const classifyManifest = (
       });
     }
   }
-  const hooks = manifest.claude?.pluginJson?.hooks;
-  if (hooks !== undefined) {
+  // `claude.pluginJson` is copied into the plugin verbatim, so what runs code there is gated like a file.
+  const pluginJson = manifest.claude?.pluginJson ?? {};
+  const component = (key: string, reason: string, runs: (value: unknown) => boolean): void => {
+    const value = pluginJson[key];
+    if (value === undefined || !runs(value)) return;
     out.push({
-      path: 'plugin.json#claude.hooks',
+      path: `plugin.json#claude.${key}`,
       classification: 'executable',
-      reason: 'hook definition',
-      digest: sha256Hex(canonicalJson(hooks)),
+      reason,
+      digest: sha256Hex(canonicalJson(value)),
     });
-  }
+  };
+  component('hooks', 'hook definition', () => true);
+  component('lspServers', 'language server process', () => true);
+  // A path to a server file cannot be inspected here; only a map of remote servers is known to be data.
+  component(
+    'mcpServers',
+    'local (stdio) MCP server',
+    (value) =>
+      typeof value !== 'object' ||
+      value === null ||
+      Array.isArray(value) ||
+      Object.values(value).some(isLocalServer),
+  );
   return out;
 };
 

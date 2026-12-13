@@ -20,6 +20,7 @@ import { clientSupports } from '../input-required/helpers';
 import { lookupContinuation } from '../input-required/registry';
 import type { EnsureArgs, InstanceManager, LiveInstance } from '../instances/manager';
 import { SPAN_ATTRS } from '../instances/telemetry';
+import { LRU_ENTRIES, Lru } from '../lists/cache';
 import type { LeaseManager } from '../ownership/lease';
 import type { WorkerRegistry } from '../ownership/registry';
 import { gracefulShutdown, InflightTracker } from '../ownership/shutdown';
@@ -104,10 +105,10 @@ export class UpstreamService implements InternalRpcHandlers {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly sessionListeners: ((info: SessionInfo) => void)[] = [];
   private readonly seenSessions = new WeakSet<UpstreamSession>();
-  private readonly metaByKey = new Map<
-    string,
-    { instructions?: string | undefined; serverInfo?: UpstreamSession['serverInfo'] }
-  >();
+  private readonly metaByKey = new Lru<{
+    instructions?: string | undefined;
+    serverInfo?: UpstreamSession['serverInfo'];
+  }>(LRU_ENTRIES);
 
   constructor(private readonly deps: UpstreamServiceDeps) {
     this.clock = deps.clock ?? systemClock;
@@ -226,7 +227,9 @@ export class UpstreamService implements InternalRpcHandlers {
           },
         },
       },
-      requestState: wrapRequestState(this.deps.stateKeyring, binding, { now: this.nowSeconds() }),
+      requestState: wrapRequestState(this.deps.stateKeyring, binding, {
+        nowSeconds: this.nowSeconds(),
+      }),
     };
   }
 
@@ -369,7 +372,8 @@ export class UpstreamService implements InternalRpcHandlers {
     };
     const ensured = await this.deps.instances.ensure(args);
     if (ensured.kind === 'local') {
-      return this.runOnLive(ensured.live, request);
+      const outcome = await this.runOnLive(ensured.live, request);
+      return ensured.cold ? { ...outcome, coldStart: true } : outcome;
     }
     try {
       const outcome = await this.deps.rpc.forwardOp(
@@ -439,7 +443,7 @@ export class UpstreamService implements InternalRpcHandlers {
             const trace = { ...ctx.trace, ...activeTraceCarrier() };
             const options: OpOptions = { ctx: { ...ctx, trace } };
             const outcome = await session.request(method, params, options);
-            return this.wrap(outcome, installation, binding, ctx);
+            return { ...this.wrap(outcome, installation, binding, ctx), eraUp: session.era };
           } catch (error) {
             errorType = error instanceof Error ? error.name : 'error';
             otelSpan.setStatus({ code: SpanStatusCode.ERROR, message: String(error) });
@@ -485,7 +489,7 @@ export class UpstreamService implements InternalRpcHandlers {
           kind: 'input_required',
           ...(outcome.inputRequests ? { inputRequests: outcome.inputRequests } : {}),
           requestState: wrapRequestState(this.deps.stateKeyring, binding, {
-            now: this.nowSeconds(),
+            nowSeconds: this.nowSeconds(),
             ...(outcome.upstreamState === undefined
               ? {}
               : { upstreamState: outcome.upstreamState }),
@@ -539,7 +543,7 @@ export class UpstreamService implements InternalRpcHandlers {
     if (!CONTINUABLE_METHODS.has(method) || params.requestState === undefined) return undefined;
     const binding = this.binding(installation, method, params, ctx);
     const state = unwrapRequestState(this.deps.stateKeyring, String(params.requestState), binding, {
-      now: this.nowSeconds(),
+      nowSeconds: this.nowSeconds(),
     });
     const inputResponses = (params.inputResponses ?? {}) as Record<string, unknown>;
     if (state.continuationId !== undefined) {
@@ -585,7 +589,7 @@ export class UpstreamService implements InternalRpcHandlers {
       const outcome = await this.deps.rpc.forwardResume(
         worker.address,
         continuationId,
-        { inputResponses, ctx: toWireContext(ctx) },
+        { inputResponses, ctx: toWireContext(ctx), binding },
         { signal: ctx.signal, onNotification: ctx.emit },
       );
       return this.rewrap(outcome, binding);
@@ -600,12 +604,12 @@ export class UpstreamService implements InternalRpcHandlers {
   private rewrap(outcome: UpstreamOutcome, binding: RequestStateBinding): UpstreamOutcome {
     if (outcome.kind !== 'input_required') return outcome;
     const state = unwrapRequestState(this.deps.stateKeyring, outcome.requestState, binding, {
-      now: this.nowSeconds(),
+      nowSeconds: this.nowSeconds(),
     });
     return {
       ...outcome,
       requestState: wrapRequestState(this.deps.stateKeyring, binding, {
-        now: this.nowSeconds(),
+        nowSeconds: this.nowSeconds(),
         ...(state.upstreamState === undefined ? {} : { upstreamState: state.upstreamState }),
         ...(state.continuationId === undefined ? {} : { continuationId: state.continuationId }),
         ...(state.ownerWorkerId === undefined ? {} : { ownerWorkerId: state.ownerWorkerId }),
@@ -701,7 +705,9 @@ export class UpstreamService implements InternalRpcHandlers {
       return this.wrap(
         outcome,
         installation,
-        this.binding(installation, 'tools/call', {}, ctx),
+        body.binding
+          ? { ...body.binding, args: body.binding.args }
+          : this.binding(installation, 'tools/call', {}, ctx),
         ctx,
       );
     });

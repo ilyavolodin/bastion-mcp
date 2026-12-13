@@ -4,7 +4,7 @@ import { ConflictApiError, NotFoundApiError } from '../../errors';
 import { type ListQueryInput, toListQuery } from '../../framework/conventions';
 import type { Collection, Page, Row } from '../../ports/store';
 import { CrudService, nowIso, type ReadCtx, type WriteCtx } from '../crud';
-import { catalogEntryResource } from '../resources';
+import { catalogEntryResource, orgResource } from '../resources';
 
 import type { Deps } from './shared';
 
@@ -143,6 +143,15 @@ export const updateEntry = async (
   id: string,
   body: Record<string, unknown>,
 ): Promise<Row> => {
+  // A published entry that is not org-wide yet becomes so only with the right to publish org-wide (10.1); for a
+  // draft, publishing itself asks for it.
+  if ((body.visibility as { org?: unknown } | undefined)?.org === true) {
+    const current = await ctx.tx.store.get('catalog_entries', id);
+    const orgWide = (current?.visibility as { org?: unknown } | null | undefined)?.org === true;
+    if (current && current.status !== 'draft' && !orgWide) {
+      ctx.authorize('catalog.publish', orgResource());
+    }
+  }
   const status = body.status;
   if (status === 'deprecated' || status === 'archived') {
     const current = await ctx.tx.store.get('catalog_entries', id);

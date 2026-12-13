@@ -8,6 +8,7 @@ import {
   decodeFrame,
   exitFrame,
   type JsonObject,
+  MAX_FRAME_BYTES,
   messageFrame,
   type RunnerStateName,
   STDIO_SUBPROTOCOL,
@@ -78,6 +79,18 @@ const sendJson = (res: http.ServerResponse, status: number, body: unknown): void
   res.end(payload);
 };
 
+/** What a start request holds that must not show up in progress or error text. */
+export const startSecrets = (start: {
+  egress: { proxyUrl: string };
+  env: Record<string, string>;
+}): string[] => {
+  const { proxyUrl } = start.egress;
+  // Tools print the proxy password alone too, as written in the URL or decoded.
+  const password = URL.parse(proxyUrl)?.password ?? '';
+  const decoded = password ? decodeURIComponent(password) : '';
+  return [proxyUrl, password, decoded, ...Object.values(start.env)].filter(Boolean);
+};
+
 export const createRunner = (options: RunnerOptions): Runner => {
   const now = options.now ?? Date.now;
   const workspaceDir = options.workspaceDir ?? '/workspace';
@@ -109,6 +122,7 @@ export const createRunner = (options: RunnerOptions): Runner => {
 
   const wss = new WebSocketServer({
     noServer: true,
+    maxPayload: MAX_FRAME_BYTES,
     handleProtocols: (protocols) => (protocols.has(STDIO_SUBPROTOCOL) ? STDIO_SUBPROTOCOL : false),
   });
   wss.on('headers', (headers) => {
@@ -142,6 +156,7 @@ export const createRunner = (options: RunnerOptions): Runner => {
     }
     for (const frame of drained.frames) ws.send(frame);
     if (pendingExit) ws.send(pendingExit);
+    pendingExit = undefined;
   };
 
   const onServerExit = (exit: { code: number | null; signal: string | null }): void => {
@@ -190,7 +205,7 @@ export const createRunner = (options: RunnerOptions): Runner => {
       };
       if (!res.writableEnded) res.write(`${JSON.stringify(body)}\n`);
     };
-    const secrets = [parsed.egress.proxyUrl, ...Object.values(parsed.env)];
+    const secrets = startSecrets(parsed);
     try {
       event('installing', `${parsed.runtime} ${parsed.identifier}@${parsed.version}`);
       const installContext = {
@@ -251,13 +266,19 @@ export const createRunner = (options: RunnerOptions): Runner => {
   };
 
   const handleStop = async (res: http.ServerResponse): Promise<void> => {
+    // A start that is still installing is abandoned: it must not go on to spawn the server.
+    starting?.abort();
     const proc = server;
     await proc?.stop(options.killGraceMs ?? DEFAULT_KILL_GRACE_MS);
     res.writeHead(204).end();
   };
 
   const httpServer = http.createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://runner');
+    const url = URL.parse(req.url ?? '/', 'http://runner');
+    if (!url) {
+      sendJson(res, 400, { error: 'invalid request target' });
+      return;
+    }
     const decision = decideRequest(
       state,
       { method: req.method ?? 'GET', path: url.pathname },
@@ -307,6 +328,7 @@ export const createRunner = (options: RunnerOptions): Runner => {
       req.url ?? '/',
       req.headers,
       verifyBearer(req.headers.authorization, token),
+      pendingExit !== undefined,
     );
     if (!decision.allow) return reject(decision.status, decision.reason);
     droppedForNextConnection = buffer.dropped;

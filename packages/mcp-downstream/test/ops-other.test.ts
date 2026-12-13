@@ -749,3 +749,39 @@ describe('12.2 added prompts, resources and templates are answered by Bastion', 
     ).rejects.toMatchObject({ mcpCode: -32602 });
   });
 });
+
+describe('MED-39 the call log for operations outside the routed pipeline', () => {
+  const answered = { kind: 'complete', result: {}, eraUp: 'legacy', coldStart: true } as const;
+  const logged = { eraUp: 'legacy', coldStart: true };
+
+  it('records how the upstream answered a completion', async () => {
+    const { ops, ctx } = await setup();
+    ops.upstream.script = () => answered;
+    await ops.run(
+      'completion/complete',
+      { ref: { type: 'ref/prompt', name: 'github__greet' }, argument: { name: 'who', value: 'a' } },
+      ctx(),
+    );
+    expect(ops.rows[0]).toMatchObject(logged);
+  });
+
+  it('records how the upstream answered a task read', async () => {
+    const { ops, ctx, inst } = await setup();
+    const taskId = wrapTaskId(keyring, {
+      principalId: ctx().principal.id,
+      installationId: inst.id,
+      upstreamTaskId: 'up-1',
+      nowSeconds: Math.floor(Date.now() / 1000),
+    });
+    ops.upstream.taskScript = () => ({ ...answered, result: { taskId, status: 'completed' } });
+    await ops.run('tasks/get', { taskId }, ctx());
+    expect(ops.rows[0]).toMatchObject(logged);
+  });
+
+  it('records how the upstream answered a forwarded method', async () => {
+    const { ops, ctx } = await setup({ single: true });
+    ops.upstream.script = () => answered;
+    await ops.run('acme/custom', {}, ctx());
+    expect(ops.rows[0]).toMatchObject(logged);
+  });
+});

@@ -25,7 +25,11 @@ const PREVIEW_FLAG = 'bastion.rolePreview';
 const PREVIEW_ROLE = 'bastion.rolePreview.role';
 
 /** The preview switch is dev-only and off unless the URL carries `?rolePreview=1` (sticky per tab). */
-export function readPreviewEnabled(search = window.location.search): boolean {
+export function readPreviewEnabled(
+  search = window.location.search,
+  dev: boolean = import.meta.env.DEV,
+): boolean {
+  if (!dev) return false;
   try {
     const p = new URLSearchParams(search).get('rolePreview');
     if (p === '1') sessionStorage.setItem(PREVIEW_FLAG, '1');

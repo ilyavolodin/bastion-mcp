@@ -45,9 +45,16 @@ const NEGATIVE_MAX = 10_000;
 export class EndpointResolver {
   private readonly resolved = new WeakMap<EffectiveEndpoint, ResolvedEndpoint>();
   private readonly negative: TtlCache<string, true>;
+  /** Raised by `forget`; part of the negative key, so older entries no longer match. */
+  private readonly forgotten = new Map<string, number>();
 
   constructor(private readonly deps: EndpointResolverDeps) {
     this.negative = new TtlCache({ ttlMs: NEGATIVE_TTL_MS, max: NEGATIVE_MAX, clock: deps.clock });
+  }
+
+  /** Drops what was remembered as unresolvable for a principal whose installations have just changed. */
+  forget(principalId: string): void {
+    this.forgotten.set(principalId, (this.forgotten.get(principalId) ?? 0) + 1);
   }
 
   /** `null` when the slug names nothing the principal can use (hidden is nonexistent, 6.9). */
@@ -57,7 +64,7 @@ export class EndpointResolver {
     request: { clientId: string; clientName: string; ip: string; authMethod: string; path: string },
   ): Promise<ResolvedEndpoint | null> {
     const key = endpointKey(parsed);
-    const negativeKey = `${principal.id}\0${key}`;
+    const negativeKey = `${principal.id}\0${this.forgotten.get(principal.id) ?? 0}\0${key}`;
     if (this.negative.get(negativeKey)) return null;
     const configVersion = await this.deps.data.configVersion();
     const cacheKey = { principalId: principal.id, endpointId: key, configVersion };

@@ -43,7 +43,11 @@ export const decryptSecret = async (
   signal?: AbortSignal,
 ): Promise<Buffer> => {
   const dek = await kms.unwrap(record.wrappedDek, record.kekRef, signal);
-  return openWithDek(dek, record);
+  try {
+    return openWithDek(dek, record);
+  } finally {
+    dek.fill(0);
+  }
 };
 
 export const openWithDek = (dek: Buffer, record: DecryptInput): Buffer => {

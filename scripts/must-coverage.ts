@@ -18,7 +18,13 @@ export const extractMustSections = (markdown: string): MustSection[] => {
   const close = () => {
     if (current && found) sections.push(current);
   };
+  let fenced = false;
   for (const line of markdown.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
     const heading = HEADING.exec(line);
     if (heading) {
       close();

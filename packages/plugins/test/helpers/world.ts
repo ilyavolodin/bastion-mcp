@@ -69,7 +69,7 @@ export const createWorld = async (options: { startTime?: Date } = {}) => {
     },
     close: async () => {
       await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
-      await rm(cacheDir, { recursive: true, force: true });
+      await rm(cacheDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };
 };

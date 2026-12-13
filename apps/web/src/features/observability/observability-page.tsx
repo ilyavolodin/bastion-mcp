@@ -53,7 +53,7 @@ export function ObservabilityPage() {
             {orgAllowed || role === 'manager' ? (
               <Segmented
                 label="Scope"
-                value={scope === 'person' ? 'person' : scope}
+                value={asked}
                 onChange={(v) => setS({ scope: v })}
                 options={[
                   ...(orgAllowed ? [{ value: 'org' as const, label: 'Whole org' }] : []),

@@ -152,6 +152,7 @@ export const otelOptionsFromEnv = (
   const e = envSchema.parse({
     ...env,
     BASTION_PROMETHEUS_PORT: env.BASTION_PROMETHEUS_PORT || undefined,
+    BASTION_TRACE_SAMPLE_RATIO: env.BASTION_TRACE_SAMPLE_RATIO || undefined,
   });
   if (e.OTEL_SDK_DISABLED) return null;
   const isNone = (v: string | undefined): boolean =>

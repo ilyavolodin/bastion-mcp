@@ -49,6 +49,9 @@ export const LAST_USED_FLUSH_MS = 5 * MS.SECOND;
 /** Signing and state keys are re-read this often. */
 export const KEY_REFRESH_MS = 5 * MS.MINUTE;
 
+/** How often a worker-only process collects orphaned sandboxes (8.4); the scheduler's cron item matches it. */
+export const SANDBOX_GC_MS = 5 * MS.MINUTE;
+
 export const BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 
 /** Fingerprinted assets never change: cache them for a year. */

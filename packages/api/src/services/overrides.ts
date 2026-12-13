@@ -14,7 +14,7 @@ import type { Row } from '../ports/store';
 import type { previewBodySchema } from '../schemas/installations';
 import type { ReadCtx, WriteCtx } from './crud';
 import { loadLayers, requireInstallation } from './installations';
-import { installationResource } from './resources';
+import { loadInstallationResource } from './resources';
 
 export type Rejection = { path: string; reason: string };
 
@@ -212,7 +212,8 @@ export const preview = async (
 
   if (body.installationId !== undefined) {
     const row = await requireInstallation(ctx.deps, body.installationId);
-    ctx.authorize('installation.manage', installationResource(row));
+    const resource = await loadInstallationResource(ctx.deps, row.id);
+    if (resource) ctx.authorize('installation.manage', resource);
     slug = typeof row.slug === 'string' ? row.slug : undefined;
     const layers = await loadLayers(ctx.deps, row);
     catalogLayer = layers.catalog;

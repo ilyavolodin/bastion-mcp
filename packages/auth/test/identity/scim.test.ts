@@ -687,7 +687,7 @@ describe('9.1 SCIM server: Groups', () => {
     });
     expect(r.status).toBe(201);
     const gid = (r.body as { id: string }).id;
-    expect(r.headers.location).toContain(`/scim/v2/Groups/${gid}`);
+    expect(r.headers.location).toContain(`/Groups/${gid}`);
     expect(r.body).toMatchObject({ displayName: 'Engineering', members: [{ value: u1 }] });
     expect(s.store.teams.get(gid)).toMatchObject({ slug: 'engineering', idpGroup: 'Engineering' });
     expect(s.store.memberships).toEqual([
@@ -867,5 +867,65 @@ describe('9.1 SCIM server: logging', () => {
     expect(JSON.stringify(r.body)).not.toContain('hunter2');
     expect(logged).toHaveLength(1);
     expect(String(logged[0]?.error)).toContain('hunter2');
+  });
+});
+
+describe('MED-41 SCIM deactivation and combined member operations', () => {
+  it('reports user.deactivated for an active-only PATCH', async () => {
+    const { call, store } = setup();
+    const made = await call('POST', '/Users', newUser());
+    const id = (made.body as { id: string }).id;
+    store.events.length = 0;
+    await call('PATCH', `/Users/${id}`, {
+      schemas: [SCIM_SCHEMAS.patch],
+      Operations: [{ op: 'replace', path: 'active', value: false }],
+    });
+    expect(store.events).toContain('user.deactivated');
+  });
+
+  it('applies add and remove that follow a replace', () => {
+    const patch = parseGroupPatch([
+      { op: 'add', path: 'members', value: [{ value: 'early' }] },
+      { op: 'replace', path: 'members', value: [{ value: 'a' }, { value: 'b' }] },
+      { op: 'add', path: 'members', value: [{ value: 'c' }] },
+      { op: 'remove', path: 'members[value eq "a"]', value: undefined },
+    ]);
+    expect(patch).toMatchObject({
+      replaceMembers: ['a', 'b'],
+      addMembers: ['c'],
+      removeMembers: ['a'],
+    });
+  });
+
+  it('keeps those later operations when it applies the replacement', async () => {
+    const { call, store } = setup();
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) {
+      const made = await call(
+        'POST',
+        '/Users',
+        newUser({ userName: `m${n}@x.test`, externalId: `ext-m${n}` }),
+      );
+      ids.push((made.body as { id: string }).id);
+    }
+    const group = await call('POST', '/Groups', {
+      schemas: [SCIM_SCHEMAS.group],
+      displayName: 'Platform Team',
+    });
+    const gid = (group.body as { id: string }).id;
+    await call('PATCH', `/Groups/${gid}`, {
+      schemas: [SCIM_SCHEMAS.patch],
+      Operations: [
+        { op: 'replace', path: 'members', value: [{ value: ids[0] }, { value: ids[1] }] },
+        { op: 'add', path: 'members', value: [{ value: ids[2] }] },
+        { op: 'remove', path: `members[value eq "${ids[0]}"]` },
+      ],
+    });
+    expect(
+      store.memberships
+        .filter((m) => m.teamId === gid)
+        .map((m) => m.userId)
+        .sort(),
+    ).toEqual([ids[1], ids[2]].sort());
   });
 });

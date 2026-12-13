@@ -848,14 +848,14 @@ describe('6.5 input required through the operation layer', () => {
       wrapRequestState(
         keyring,
         { ...base, endpointId: 'other' },
-        { now: Math.floor(Date.now() / 1000) },
+        { nowSeconds: Math.floor(Date.now() / 1000) },
       ),
       wrapRequestState(
         keyring,
         { ...base, name: 'github__other' },
-        { now: Math.floor(Date.now() / 1000) },
+        { nowSeconds: Math.floor(Date.now() / 1000) },
       ),
-      wrapRequestState(keyring, base, { now: Math.floor(Date.now() / 1000) - 3600 }),
+      wrapRequestState(keyring, base, { nowSeconds: Math.floor(Date.now() / 1000) - 3600 }),
     ];
     for (const state of bad) {
       await expect(
@@ -1030,5 +1030,19 @@ describe('6.8 tasks', () => {
       kind: 'task',
       task: { resultType: 'task', task: { taskId: 'btk1.abc', status: 'working' } },
     });
+  });
+});
+
+describe('MED-39 the call log', () => {
+  it('records how the upstream answered', async () => {
+    const { ops, ctx } = await setup();
+    ops.upstream.script = () => ({
+      kind: 'complete',
+      result: { content: [] },
+      eraUp: 'legacy',
+      coldStart: true,
+    });
+    await ops.run('tools/call', call(TOOL), ctx());
+    expect(ops.rows[0]).toMatchObject({ eraUp: 'legacy', coldStart: true });
   });
 });

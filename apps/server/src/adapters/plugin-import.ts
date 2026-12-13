@@ -14,6 +14,7 @@ import {
   readGitTree,
 } from '@bastion-mcp/plugins';
 import type { Infra } from '../infra';
+import { safeGitHttp } from './git-http';
 import { draftFromFiles } from './plugin-content';
 
 class GitUrlDeniedError extends BastionError {
@@ -69,6 +70,17 @@ export const readRepository = async (
     });
   }
   return importFromGit({
+    // The check above gives a clear early error; this client is what holds the connection to it.
+    ...(infra.options.allowInsecureHttp
+      ? {}
+      : {
+          http: safeGitHttp({
+            addressPolicy: {
+              allowCidrs: infra.config.privateUpstreamCidrs,
+              clusterCidrs: infra.config.clusterCidrs,
+            },
+          }),
+        }),
     url: options.url,
     ref: options.ref,
     ...(options.password ? { password: options.password } : {}),

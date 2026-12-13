@@ -150,12 +150,13 @@ export type LockfileInput = { kind: 'npm-shrinkwrap' | 'uv-requirements'; conten
 const npmLockPackages = (content: string): OsvPackage[] => {
   const parsed: unknown = JSON.parse(content);
   const packages = (parsed as { packages?: Record<string, { version?: unknown }> } | null)
-    ?.packages;
+    ?.packages as Record<string, { version?: unknown; link?: unknown }> | undefined;
   const out: OsvPackage[] = [];
   for (const [path, info] of Object.entries(packages ?? {})) {
     const marker = 'node_modules/';
     const at = path.lastIndexOf(marker);
-    if (at < 0 || typeof info.version !== 'string') continue;
+    // A link is a workspace directory, not something a registry published.
+    if (at < 0 || info.link || typeof info.version !== 'string') continue;
     out.push({ ecosystem: 'npm', name: path.slice(at + marker.length), version: info.version });
   }
   return out;

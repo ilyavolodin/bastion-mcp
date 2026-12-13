@@ -383,7 +383,10 @@ const templateSpec: KindSpec<UpstreamResourceTemplate, FinalResourceTemplate> = 
   apply: (template, layers, slug) =>
     applyToResourceTemplate(template, layers, { installationSlug: slug }),
   finalItem: (final) => final.template,
-  overridden: () => true,
+  overridden: (template, final) =>
+    final.template.uriTemplate !== template.uriTemplate ||
+    final.template.title !== template.title ||
+    final.template.description !== template.description,
 };
 
 type Collector = {

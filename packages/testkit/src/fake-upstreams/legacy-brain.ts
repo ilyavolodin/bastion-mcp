@@ -178,10 +178,14 @@ export const createLegacyBrain = (options: LegacyBrainOptions = {}) => {
           ),
         };
       case 'ask': {
-        const answer = (await connection.sendRequest('elicitation/create', {
-          message: String(args.q ?? 'name?'),
-          requestedSchema: { type: 'object', properties: { name: { type: 'string' } } },
-        })) as { action?: string; content?: { name?: string } };
+        const elicit = () =>
+          connection.sendRequest('elicitation/create', {
+            message: String(args.q ?? 'name?'),
+            requestedSchema: { type: 'object', properties: { name: { type: 'string' } } },
+          }) as Promise<{ action?: string; content?: { name?: string } }>;
+        let answer = await elicit();
+        // A second round, one after the other (`ask2` asks in parallel).
+        if (args.again) answer = await elicit();
         return {
           result: text(
             answer.action === 'accept'

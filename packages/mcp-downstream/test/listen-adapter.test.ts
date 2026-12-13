@@ -220,6 +220,86 @@ describe('6.6 listen adapter', () => {
     await res.body?.cancel();
   });
 
+  /** An upstream port whose subscribe does what the test says; everything else succeeds at once. */
+  const restart = async (
+    over: Partial<ListenAdapterDeps['upstream']>,
+    setupTimeoutMs?: number,
+  ): Promise<void> => {
+    await adapter.shutdown();
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+    await hub.stop();
+    await start({
+      ...(setupTimeoutMs === undefined ? {} : { setupTimeoutMs }),
+      upstream: {
+        joinListen: async (a) => void calls.push(`join:${a.installationId}`),
+        leaveListen: async () => {},
+        subscribeResource: async (a) => void calls.push(`sub:${a.downstreamUri}`),
+        unsubscribeResource: async (a) => void calls.push(`unsub:${a.downstreamUri}`),
+        ...over,
+      },
+    });
+  };
+
+  it('6.6 acknowledges only once the upstream subscriptions are in place, losing nothing', async () => {
+    let subscribed = false;
+    await restart({
+      subscribeResource: async () => {
+        await new Promise((r) => setTimeout(r, 100));
+        subscribed = true;
+        // The upstream may send an update the moment it accepts the subscription.
+        await publish({ kind: 'resource_updated', uri: 'test://static' });
+      },
+    });
+    const res = await listen({ resourceSubscriptions: ['test://static'] });
+    const first = await readFrames(res, (f) => messages(f).length >= 1);
+    expect(subscribed).toBe(true);
+    const rest = messages(first).length >= 2 ? [] : await readFrames(res, (f) => f.length >= 1);
+    expect(messages([...first, ...rest]).map((m) => m.method)).toEqual([
+      'notifications/subscriptions/acknowledged',
+      'notifications/resources/updated',
+    ]);
+    await res.body?.cancel();
+  });
+
+  it('6.6 does not acknowledge a resource the upstream refused to watch', async () => {
+    await restart({
+      subscribeResource: async () => {
+        throw new Error('upstream down');
+      },
+    });
+    const res = await listen({
+      toolsListChanged: true,
+      resourceSubscriptions: ['test://static'],
+    });
+    const frames = await readFrames(res, (f) => messages(f).length >= 1);
+    const ack = messages(frames)[0] as { params: { notifications: unknown } };
+    expect(ack.params.notifications).toEqual({ toolsListChanged: true });
+    await res.body?.cancel();
+  });
+
+  it('6.6 a hung upstream delays the acknowledgement no longer than the setup timeout', async () => {
+    let release = () => {};
+    await restart(
+      {
+        subscribeResource: () =>
+          new Promise<void>((r) => {
+            release = r;
+          }),
+      },
+      100,
+    );
+    const res = await listen({ resourceSubscriptions: ['test://static'] });
+    const frames = await readFrames(res, (f) => messages(f).length >= 1, 1000);
+    expect(messages(frames)[0]?.method).toBe('notifications/subscriptions/acknowledged');
+    await res.body?.cancel();
+    await new Promise((r) => setTimeout(r, 30));
+    // A subscription that lands after the client left is undone.
+    release();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls).toContain('unsub:test://static');
+  });
+
   it('6.6 joins upstream listen per installation and leaves and unsubscribes when the stream closes', async () => {
     const res = await listen({ toolsListChanged: true, resourceSubscriptions: ['test://static'] });
     await readFrames(res, (f) => f.length >= 1);

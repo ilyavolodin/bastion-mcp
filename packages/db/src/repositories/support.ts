@@ -184,6 +184,10 @@ export const tsRange = (
 ): { ts?: { gte?: Date; lt?: Date } } =>
   from || to ? { ts: { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) } } : {};
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Whether a string can be compared with a UUID column without Postgres refusing it. */
+export const isUuid = (value: string): boolean => UUID.test(value);
+
 export const idCursorOf = (row: { id: string }): (string | number)[] => [row.id];
 
 /**
@@ -199,7 +203,9 @@ export const afterKey = (
   const c = decodeCursor(cursor);
   if (!c) return {};
   const [value] = c;
-  if (typeof value !== 'string') throw new InvalidCursorError();
+  if (typeof value !== 'string' || (field === 'id' && !isUuid(value))) {
+    throw new InvalidCursorError();
+  }
   return { [field]: { [direction === 'desc' ? 'lt' : 'gt']: value } };
 };
 

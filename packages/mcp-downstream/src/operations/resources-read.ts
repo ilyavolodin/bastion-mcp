@@ -48,7 +48,11 @@ export const createResourcesRead = (deps: OperationDeps): Operation => ({
           item: { kind: 'resource', name: uri },
           policy: {
             action: 'readResource',
-            resource: { type: 'Resource', installation: installationData(installation), uri },
+            resource: {
+              type: 'Resource',
+              installation: installationData(installation),
+              uri: upstreamUri,
+            },
           },
           request: {
             root: { uri: upstreamUri },

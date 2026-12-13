@@ -323,9 +323,9 @@ export const createAuthorizationServer = async (
   let current = await build();
 
   const listener: RequestListener = async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? '/', 'http://internal');
-    const path = mapOauthPath(url.pathname);
-    if (path === undefined) {
+    const url = URL.parse(req.url ?? '/', 'http://internal');
+    const path = url ? mapOauthPath(url.pathname) : undefined;
+    if (!url || path === undefined) {
       res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"not_found"}');
       return;
     }

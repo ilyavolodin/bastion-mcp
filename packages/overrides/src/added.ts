@@ -3,6 +3,7 @@
  * document. They are listed like upstream definitions (so hiding, titles, namespacing and policy visibility apply to
  * them as to any other item) and answered by Bastion instead of the upstream.
  */
+import { omitUndefined } from '@bastion-mcp/core';
 import type {
   AddedItems,
   AddedPrompt,
@@ -52,11 +53,8 @@ type Listing = {
   resourceTemplates: UpstreamResourceTemplate[];
 };
 
-const withoutNone = <T extends object>(entries: { [K in keyof T]: T[K] | undefined }): T => {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(entries)) if (value !== undefined) out[key] = value;
-  return out as T;
-};
+const withoutNone = <T extends object>(entries: { [K in keyof T]: T[K] | undefined }): T =>
+  omitUndefined(entries as Record<string, unknown>) as T;
 
 export const promptDefinition = (name: string, def: AddedPrompt): UpstreamPrompt =>
   withoutNone<UpstreamPrompt>({

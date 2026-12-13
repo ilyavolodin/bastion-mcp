@@ -22,6 +22,11 @@ export class MemoryRedis implements RedisLike {
   async set(key: string, value: string) {
     this.data.set(key, value);
   }
+  async setIfAbsent(key: string, value: string) {
+    if (this.data.has(key)) return false;
+    this.data.set(key, value);
+    return true;
+  }
   async del(key: string) {
     this.data.delete(key);
   }

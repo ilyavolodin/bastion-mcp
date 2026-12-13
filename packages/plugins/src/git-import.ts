@@ -90,8 +90,28 @@ export const importFromGit = async (options: {
   limits?: PluginLimits;
   signal?: AbortSignal;
 }): Promise<GitTree> => {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const fs = options.fs ?? nodeFs;
-  const http = options.http ?? (await import('isomorphic-git/http/node')).default;
+  const transport = options.http ?? (await import('isomorphic-git/http/node')).default;
+  // isomorphic-git takes no signal: every request checks it, and stops being waited for once it fires.
+  const http: HttpClient = signal
+    ? {
+        request: async (request) => {
+          signal.throwIfAborted();
+          let stop = () => {};
+          const aborted = new Promise<never>((_, reject) => {
+            stop = () => reject(signal.reason);
+            signal.addEventListener('abort', stop, { once: true });
+          });
+          try {
+            return await Promise.race([transport.request(request), aborted]);
+          } finally {
+            signal.removeEventListener('abort', stop);
+          }
+        },
+      }
+    : transport;
   const dir = await mkdtemp(join(tmpdir(), 'bastion-import-'));
   try {
     const credentials = options.password
@@ -147,7 +167,10 @@ const agentsMarketplace = z.object({
   ),
 });
 
-const cleanDir = (value: string): string => value.replace(/^\.\//, '').replace(/\/+$/, '');
+const cleanDir = (value: string): string => {
+  const dir = value.replace(/^\.\//, '').replace(/\/+$/, '');
+  return dir === '.' ? '' : dir;
+};
 
 const parseJsonFile = (files: readonly PluginFile[], path: string): unknown => {
   const file = files.find((f) => f.path === path);
@@ -208,7 +231,8 @@ export const discoverItems = (files: readonly PluginFile[]): DiscoveredItem[] =>
 };
 
 /** The files under `dir`, re-rooted. `dir === ''` returns every file. */
-export const extractSubtree = (files: readonly PluginFile[], dir: string): PluginFile[] => {
+export const extractSubtree = (files: readonly PluginFile[], subtree: string): PluginFile[] => {
+  const dir = cleanDir(subtree);
   if (dir === '') return [...files];
   const prefix = `${dir}/`;
   return files

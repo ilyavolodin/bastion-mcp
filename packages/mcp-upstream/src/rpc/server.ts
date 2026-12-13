@@ -72,6 +72,38 @@ export type InternalRpcServerOptions = {
   tracer?: Tracer;
 };
 
+/** Bodies are read before their signature can be checked, so their size is bounded first. */
+export const MAX_RPC_BODY_BYTES = 32 * 1024 * 1024;
+
+/** The request body, or `undefined` once it exceeds the limit (the rest is read and thrown away). */
+const readBody = (req: http.IncomingMessage): Promise<Buffer | undefined> =>
+  new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= MAX_RPC_BODY_BYTES) chunks.push(chunk);
+      else {
+        chunks.length = 0;
+        resolve(undefined);
+      }
+    });
+    req.once('end', () => resolve(Buffer.concat(chunks)));
+    req.once('error', reject);
+  });
+
+/** Resolves when `res` can take more, or will never take anything again. */
+const drainedOrClosed = (res: http.ServerResponse): Promise<void> =>
+  new Promise((resolve) => {
+    const done = (): void => {
+      res.off('drain', done);
+      res.off('close', done);
+      resolve();
+    };
+    res.once('drain', done);
+    res.once('close', done);
+  });
+
 const json = (status: number, body: unknown): RpcResponse => ({
   status,
   headers: { 'content-type': 'application/json' },
@@ -229,7 +261,8 @@ export const createInternalRpcServer = (options: InternalRpcServerOptions) => {
           await options.handlers.sessionResponse(route.sessionId, parsed.data.message);
           return json(202, { ok: true });
         } catch (error) {
-          return json(200, toErrorEvent(error));
+          // The caller reads only the status of this route.
+          return json(502, toErrorEvent(error));
         }
       }
     }
@@ -238,8 +271,14 @@ export const createInternalRpcServer = (options: InternalRpcServerOptions) => {
   /** `node:http` adapter; stream close aborts the operation (cancels the upstream request). */
   const nodeHandler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     void (async () => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = await readBody(req);
+      if (body === undefined) {
+        res.writeHead(413, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'request body too large' }));
+        // Time for the answer to arrive before a sender that never stops is cut off.
+        setTimeout(() => req.destroy(), 1000).unref();
+        return;
+      }
       const abort = new AbortController();
       res.on('close', () => {
         if (!res.writableFinished) abort.abort(new Error('forward stream closed'));
@@ -249,7 +288,7 @@ export const createInternalRpcServer = (options: InternalRpcServerOptions) => {
           method: req.method ?? 'GET',
           path: (req.url ?? '/').split('?')[0] ?? '/',
           headers: req.headers,
-          body: Buffer.concat(chunks),
+          body,
         },
         abort.signal,
       );
@@ -259,7 +298,8 @@ export const createInternalRpcServer = (options: InternalRpcServerOptions) => {
         return;
       }
       for await (const line of response.body) {
-        if (!res.write(line)) await new Promise<void>((resolve) => res.once('drain', resolve));
+        if (!res.write(line)) await drainedOrClosed(res);
+        if (res.destroyed) break;
       }
       res.end();
     })().catch((error) => {

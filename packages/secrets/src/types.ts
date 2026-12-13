@@ -44,8 +44,11 @@ export type WrappedDekRow = { id: string; wrappedDek: Buffer; kekRef: string };
  */
 export interface SecretRepository {
   get(key: SecretKey): Promise<SecretRecord | null>;
-  /** Insert or replace the row for the key. */
-  put(write: SecretWrite): Promise<SecretMetadata>;
+  /**
+   * Inserts the row, or replaces one still at `version - 1`. Null when a concurrent writer got there first:
+   * the version is part of the authenticated data, so the caller seals again for the next one.
+   */
+  put(write: SecretWrite): Promise<SecretMetadata | null>;
   delete(key: SecretKey): Promise<boolean>;
   listMetadata(filter: { scope: SecretScope; ownerId: string | null }): Promise<SecretMetadata[]>;
   /** Rows whose `kek_ref` differs from `currentKekRef`, ordered by id, strictly after `afterId`. */
@@ -54,8 +57,17 @@ export interface SecretRepository {
     limit: number,
     afterId?: string,
   ): Promise<WrappedDekRow[]>;
-  /** Replaces only `wrapped_dek` and `kek_ref`; ciphertext, iv, tag and version stay. */
-  updateWrappedDek(id: string, wrappedDek: Buffer, kekRef: string): Promise<void>;
+  getWrappedDek(id: string): Promise<WrappedDekRow | null>;
+  /**
+   * Replaces only `wrapped_dek` and `kek_ref`; ciphertext, iv, tag and version stay. False when the row no longer
+   * holds `previous`: a new value brought a new data key, which this one must not replace.
+   */
+  updateWrappedDek(
+    id: string,
+    wrappedDek: Buffer,
+    kekRef: string,
+    previous: Pick<WrappedDekRow, 'wrappedDek' | 'kekRef'>,
+  ): Promise<boolean>;
 }
 
 /** Key encryption key provider (22.3). */

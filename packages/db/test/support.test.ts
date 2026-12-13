@@ -99,9 +99,11 @@ describe('17.1 keyset pagination cursors', () => {
   });
 
   it('builds keyset conditions for id and string orders', () => {
-    const cursor = encodeCursor(['id1']);
-    expect(afterKey('id', 'desc', cursor)).toEqual({ id: { lt: 'id1' } });
-    expect(afterKey('id', 'asc', cursor)).toEqual({ id: { gt: 'id1' } });
+    const id = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
+    const cursor = encodeCursor([id]);
+    expect(afterKey('id', 'desc', cursor)).toEqual({ id: { lt: id } });
+    expect(afterKey('id', 'asc', cursor)).toEqual({ id: { gt: id } });
+    expect(() => afterKey('id', 'desc', encodeCursor(['id1']))).toThrow(InvalidCursorError);
     expect(afterKey('id', 'desc', undefined)).toEqual({});
     expect(afterKey('id', 'asc', undefined)).toEqual({});
     expect(afterKey('slug', 'asc', encodeCursor(['b']))).toEqual({ slug: { gt: 'b' } });

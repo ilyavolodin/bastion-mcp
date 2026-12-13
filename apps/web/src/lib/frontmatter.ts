@@ -16,7 +16,11 @@ export function parseSkill(source: string): ParsedSkill {
     };
   }
   try {
-    const raw = (parse(m[1] ?? '') ?? {}) as Record<string, unknown>;
+    const parsed: unknown = parse(m[1] ?? '') ?? {};
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('The frontmatter must be a list of `key: value` lines');
+    }
+    const raw = parsed as Record<string, unknown>;
     const { name, description, ...extra } = raw;
     return {
       frontmatter: {

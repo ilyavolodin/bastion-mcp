@@ -1,3 +1,4 @@
+import { installNeedsSetup } from '@bastion-mcp/core';
 import { createInstallationRepository } from '@bastion-mcp/db';
 import { z } from 'zod';
 import type { TaskContext, TaskFn } from '../types';
@@ -7,12 +8,6 @@ type Subject = { type: 'user' | 'team'; id: string };
 
 const policyPayload = z.object({ policyId: z.string().uuid(), afterId: z.string().optional() });
 const userPayload = z.object({ userId: z.string().uuid() });
-
-const needsSetup = (spec: unknown, installForm: unknown): boolean => {
-  const mode = (spec as { auth?: { mode?: string } } | null)?.auth?.mode;
-  if (mode === 'userSecret' || mode === 'oauth') return true;
-  return JSON.stringify(installForm ?? null).includes('"required":true');
-};
 
 /**
  * Creates the installation of one subject for one policy, inside `applyOnce` so it happens at most once (11.5).
@@ -64,7 +59,9 @@ const applyPolicy = async (
           slug: entry.slug,
           displayName: entry.displayName,
           origin: `autoInstall:${policyId}`,
-          status: needsSetup(version.serverSpec, version.installForm) ? 'needs_setup' : 'ready',
+          status: installNeedsSetup(version.serverSpec, version.installForm)
+            ? 'needs_setup'
+            : 'ready',
         },
         { actorType: 'system', actorId: null },
       );

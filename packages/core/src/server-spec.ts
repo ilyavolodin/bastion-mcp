@@ -114,7 +114,7 @@ const exactVersion = z.string().regex(EXACT_VERSION, 'must be an exact version')
 const remoteSpec = z.object({
   type: z.literal('remote'),
   transport: z.enum(['streamable-http', 'sse']),
-  url: z.string().min(1),
+  url: template.pipe(z.string().min(1)),
   variables: z.record(z.string(), variableSpec).optional(),
   headers: z.array(headerSpec).optional(),
   auth: upstreamAuthSchema,
@@ -173,6 +173,8 @@ export const serverSpecTemplates = (spec: ServerSpec): string[] => {
     out.push(...(spec.packageArguments ?? []).map((a) => a.value));
     out.push(...(spec.environmentVariables ?? []).flatMap((v) => (v.value ? [v.value] : [])));
   } else {
+    out.push(spec.url);
+    out.push(...Object.values(spec.variables ?? {}).flatMap((v) => (v.value ? [v.value] : [])));
     out.push(...(spec.headers ?? []).flatMap((h) => (h.value ? [h.value] : [])));
   }
   return out;

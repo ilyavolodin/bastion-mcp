@@ -1,4 +1,4 @@
-import { sha256Hex } from '@bastion-mcp/core';
+import { canonicalJson, sha256Hex } from '@bastion-mcp/core';
 import { PluginStateError } from './errors';
 import type { Clock, MarketplaceRow, MarketplaceStore, ReleaseStore } from './ports';
 import { systemClock } from './ports';
@@ -21,6 +21,10 @@ const marketplaceInfo = (m: MarketplaceRow) => ({
 export const releaseTimeNow = (clock: Clock): Date =>
   new Date(Math.floor(clock.now().getTime() / 1000) * 1000);
 
+/** Equal whatever the key order: a JSONB column does not keep the order the archives were written in. */
+const sameArchives = (a: ReleaseRecord['archives'], b: ReleaseRecord['archives']): boolean =>
+  canonicalJson(a) === canonicalJson(b);
+
 /**
  * Rebuilds a recorded release from its stored items and checks it against the record (23.2): a
  * mismatching digest means the build is not deterministic and the release must not be served.
@@ -38,8 +42,9 @@ export const rebuildRelease = async (input: {
     input.record.seq,
     new Date(input.record.releaseTime),
     {
-      host: input.host,
-      marketplace: marketplaceInfo(input.marketplace),
+      // The recorded inputs win: a rename or a new public URL must not change an old release.
+      host: input.record.buildInputs?.host ?? input.host,
+      marketplace: input.record.buildInputs?.marketplace ?? marketplaceInfo(input.marketplace),
       parentCommit: input.parentCommit,
       gitdir: input.gitdir,
     },
@@ -50,7 +55,7 @@ export const rebuildRelease = async (input: {
     a.gitCommit !== b.gitCommit ||
     a.claudeManifestSha256 !== b.claudeManifestSha256 ||
     a.agentsManifestSha256 !== b.agentsManifestSha256 ||
-    JSON.stringify(a.archives) !== JSON.stringify(b.archives)
+    !sameArchives(a.archives, b.archives)
   ) {
     throw new PluginStateError(
       'RELEASE_NOT_REPRODUCIBLE',
@@ -98,7 +103,7 @@ export class ReleaseService {
       if (
         sha256Hex(content.claudeManifest) === latest.claudeManifestSha256 &&
         sha256Hex(content.agentsManifest) === latest.agentsManifestSha256 &&
-        JSON.stringify(content.archiveRecord) === JSON.stringify(latest.archives)
+        sameArchives(content.archiveRecord, latest.archives)
       ) {
         return { created: false, record: latest };
       }
@@ -111,7 +116,13 @@ export class ReleaseService {
     await this.deps.releases.insert(
       marketplaceId,
       built.record,
-      items.map((i) => ({ entryId: i.entryId, versionId: i.versionId, policy: i.policy })),
+      items.map((i) => ({
+        entryId: i.entryId,
+        versionId: i.versionId,
+        policy: i.policy,
+        entrySnapshot: i.entrySnapshot,
+        skillVersionIds: i.skillVersionIds,
+      })),
       createdBy,
     );
     return { created: true, record: built.record };

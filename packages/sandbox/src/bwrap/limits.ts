@@ -112,6 +112,7 @@ export const parseProcSample = (
   status: string,
 ): ProcessSample | null => {
   const close = stat.lastIndexOf(')');
+  if (close < 0) return null;
   const fields = stat.slice(close + 2).split(' ');
   const ppid = Number(fields[1]);
   const rss = /^VmRSS:\s+(\d+)\s+kB/m.exec(status);

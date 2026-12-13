@@ -243,7 +243,7 @@ describe('6.4 upstream context sent with every operation', () => {
       params: { cursor: 'c' },
       ctx: ctxOf({ singleInstallationEndpoint: true }),
     });
-    expect(out).toEqual({ kind: 'complete', result: { skills: [] } });
+    expect(out).toEqual({ kind: 'complete', result: { skills: [] }, eraUp: 'modern' });
     expect(session.calls[0]).toMatchObject({ method: 'skills/list', params: { cursor: 'c' } });
   });
 });

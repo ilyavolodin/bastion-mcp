@@ -10,6 +10,7 @@ import {
   useCatalogFiles,
   useCatalogVersion,
   usePublish,
+  useSaveEntrySettings,
   useSaveFile,
 } from '@/api/hooks';
 import { editableVersion, isPassing } from '@/api/views/catalog';
@@ -19,6 +20,7 @@ import { Field } from '@/components/form';
 import { MarkdownPreview } from '@/components/markdown-preview';
 import { PageHeader } from '@/components/page-header';
 import { Card, CardHeader, Tag } from '@/components/primitives';
+import { ProblemAlert } from '@/components/problem';
 import { QueryBoundary } from '@/components/query-boundary';
 import { Stepper } from '@/components/stepper';
 import { Button } from '@/components/ui/button';
@@ -47,10 +49,12 @@ function SkillForm({
   path,
   content,
   onSave,
+  readOnly,
 }: {
   path: string;
   content: string;
   onSave: (c: string) => void;
+  readOnly: boolean;
 }) {
   const parsed = React.useMemo(() => parseSkill(content), [content]);
   const [name, setName] = React.useState(parsed.frontmatter.name);
@@ -117,7 +121,7 @@ function SkillForm({
         </Field>
         <Button
           className="self-start"
-          disabled={Boolean(errors.name || errors.description)}
+          disabled={readOnly || Boolean(errors.name || errors.description)}
           onClick={() => onSave(next)}
         >
           Save SKILL.md
@@ -217,8 +221,12 @@ function FilesStep({
         />
         {file.isPending ? (
           <p className="m-0 text-muted">Loading…</p>
+        ) : file.isError ? (
+          // Saving an editor that never got the file would overwrite it with nothing.
+          <ProblemAlert error={file.error} onRetry={() => void file.refetch()} />
         ) : selected === 'SKILL.md' && file.data ? (
           <SkillForm
+            readOnly={readOnly}
             path={selected}
             content={file.data.content}
             onSave={(c) =>
@@ -263,6 +271,7 @@ function Editor({ detail }: { detail: CatalogEntryDetail }) {
   const { entry } = detail;
   const version = editableVersion(detail.versions);
   const publish = usePublish(entry.id, version?.id ?? '');
+  const saveSettings = useSaveEntrySettings(entry.id);
   const current = useCatalogVersion(entry.id, version?.id);
   const [vis, setVis] = React.useState({
     visibility: entry.visibility,
@@ -322,17 +331,24 @@ function Editor({ detail }: { detail: CatalogEntryDetail }) {
               ? 'An Admin approves the executable files with their diff before this publishes.'
               : 'Publish needs a passing test of this exact version.'
           }
-          onPublish={() =>
-            publish.mutate(
-              { visibility: vis.visibility },
-              {
-                onSuccess: () => {
-                  toast.success(`${entry.displayName} v${label} published`);
-                  void navigate({ to: '/plugins' });
+          onPublish={() => {
+            const send = () =>
+              publish.mutate(
+                { visibility: vis.visibility },
+                {
+                  onSuccess: () => {
+                    toast.success(`${entry.displayName} v${label} published`);
+                    void navigate({ to: '/plugins' });
+                  },
                 },
-              },
-            )
-          }
+              );
+            // Risk and updates are fields of the entry: publishing carries only the audience.
+            if (vis.risk === entry.risk && vis.autoUpgrade === entry.autoUpgrade) return send();
+            saveSettings.mutate(
+              { risk: vis.risk, autoUpgrade: vis.autoUpgrade },
+              { onSuccess: send },
+            );
+          }}
         />
       </div>
     </>

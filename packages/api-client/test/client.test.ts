@@ -223,6 +223,30 @@ describe('17 api client: problem parsing', () => {
     expect(error.fieldErrors).toEqual([{ path: '/a', message: 'm' }]);
     const text = recorder(() => new Response('not json', { status: 200 }));
     const ok = await createApiClient({ baseUrl: 'https://b.test', fetch: text.fetch }).get('/me');
-    expect(ok.data).toBeUndefined();
+    expect(ok.data).toBe('not json');
+  });
+});
+
+describe('MED-33 non-JSON answers and header names', () => {
+  it('returns the text of a successful CSV export', async () => {
+    const r = recorder(
+      () => new Response('a,b\n1,2\n', { headers: { 'content-type': 'text/csv' } }),
+    );
+    const client = createApiClient({ baseUrl: 'https://b.test', fetch: r.fetch });
+    const res = await client.get('/me');
+    expect(res.data).toBe('a,b\n1,2\n');
+  });
+
+  it('sends one header for two spellings of a name', async () => {
+    const r = recorder(() => json(200, {}));
+    const client = createApiClient({
+      baseUrl: 'https://b.test',
+      fetch: r.fetch,
+      headers: { Accept: 'text/csv', Authorization: 'Bearer a' },
+    });
+    await client.get('/me', { headers: { authorization: 'Bearer b' } });
+    const sent = new Headers(headersOf(r.calls[0] as Call));
+    expect(sent.get('accept')).toBe('text/csv');
+    expect(sent.get('authorization')).toBe('Bearer b');
   });
 });

@@ -9,6 +9,7 @@ import {
   TTL,
 } from '@bastion-mcp/core';
 import { planSandboxStart, type SandboxInstanceInfo } from '@bastion-mcp/limits';
+import type { EgressPolicy } from '@bastion-mcp/sandbox';
 import {
   buildProxyUrl,
   CLOSE_CODE_REPLACED,
@@ -23,6 +24,7 @@ import {
 } from '@bastion-mcp/sandbox';
 import type { CloseInfo, UpstreamSession } from '../connectors/types';
 import { ContinuationRegistry } from '../input-required/registry';
+import { COMPARE_AND_DELETE } from '../ownership/lua';
 import {
   type Clock,
   type InstanceRecord,
@@ -31,6 +33,7 @@ import {
   type ResolvedInstallation,
   systemClock,
 } from '../ports';
+import { type Flight, joinFlight } from '../shared-flight';
 import { failureRecord, swallow } from './failure';
 import { InflightCounter } from './inflight';
 import { captureLockfileIn } from './lockfile';
@@ -64,7 +67,7 @@ const DEFAULT_TOUCH_PERSIST_MS = 30 * MS.SECOND;
 
 export class InstanceManager {
   private readonly live = new Map<string, LiveInstance>();
-  private readonly starting = new Map<string, Promise<EnsureResult>>();
+  private readonly starting = new Map<string, Flight<EnsureResult>>();
   private readonly inflightCounter: InflightCounter;
   private readonly clock: Clock;
   private readonly logger: Logger;
@@ -143,11 +146,10 @@ export class InstanceManager {
       await this.drained(existing);
       await this.stop(id, 'version');
     }
-    const pending = this.starting.get(id);
-    if (pending) return pending;
-    const run = this.acquire(args).finally(() => this.starting.delete(id));
-    this.starting.set(id, run);
-    return run;
+    const ensured = await joinFlight(this.starting, id, args.signal, (signal) =>
+      this.acquire({ ...args, signal }),
+    );
+    return ensured.kind === 'local' ? { ...ensured, cold: true } : ensured;
   }
 
   private async acquire(args: EnsureArgs): Promise<EnsureResult> {
@@ -199,7 +201,7 @@ export class InstanceManager {
         { installation: installation.slug, phase: fresh.error?.phase ?? 'start' },
       );
     }
-    await this.singleFlightStart(record.id, async () => {
+    await this.singleFlightStart(record.id, args.signal, async () => {
       if (installation.spec.type === 'package') {
         await this.startSandbox({ ...args, record: fresh }, installation.spec);
       } else {
@@ -209,18 +211,23 @@ export class InstanceManager {
   }
 
   /** `start:{instanceId}` (NX, 120 s): a previous owner may still be mid-start; wait for it to finish (21.2). */
-  private async singleFlightStart(instanceId: string, fn: () => Promise<void>): Promise<void> {
+  private async singleFlightStart(
+    instanceId: string,
+    signal: AbortSignal,
+    fn: () => Promise<void>,
+  ): Promise<void> {
     const key = redisKeys.start(instanceId);
     const me = this.deps.registry.workerId;
     const deadline = this.clock.now() + TTL.startSingleFlight * 1000;
     while (this.clock.now() < deadline) {
+      signal.throwIfAborted();
       const got = await this.deps.redis.set(key, me, 'EX', TTL.startSingleFlight, 'NX');
       if (got === 'OK') {
         try {
           return await fn();
         } finally {
-          const holder = await this.deps.redis.get(key).catch(() => null);
-          if (holder === me) await this.deps.redis.del(key).catch(() => 0);
+          // In one step: the lock may have expired and belong to another worker by now.
+          await this.deps.redis.eval(COMPARE_AND_DELETE, 1, key, me).catch(() => 0);
         }
       }
       await new Promise((resolve) => setTimeout(resolve, START_WAIT_POLL_MS));
@@ -440,15 +447,21 @@ export class InstanceManager {
         if (event.phase === 'starting') {
           events.add('installed');
           progress.enter('spawning');
-          void this.deps.egress.set(record.id, { ...policy, phase: 'starting' });
+          this.moveEgress(record.id, { ...policy, phase: 'starting' });
         } else if (event.phase === 'ready') {
           events.add('spawned');
           progress.enter('connecting');
-          void this.deps.egress.set(record.id, { ...policy, phase: 'running' });
+          this.moveEgress(record.id, { ...policy, phase: 'running' });
         }
       },
       signal,
     );
+  }
+
+  private moveEgress(id: string, policy: EgressPolicy): void {
+    void this.deps.egress.set(id, policy).catch((error) => {
+      this.logger.warn('egress policy update failed', { instanceId: id, error: String(error) });
+    });
   }
 
   /** The one-off lockfile sandbox of 8.7: see `captureLockfileIn`. */
@@ -615,14 +628,24 @@ export class InstanceManager {
     };
   }
 
+  private forget(live: LiveInstance): void {
+    this.live.delete(live.id);
+    if (live.idleTimer) clearTimeout(live.idleTimer);
+    this.recordActive(live);
+  }
+
+  private recordActive(live: LiveInstance): void {
+    this.deps.metrics?.instancesActive.record(this.live.size, {
+      kind: live.handle ? 'sandbox' : 'remote',
+    });
+  }
+
   private register(live: LiveInstance): void {
     this.live.set(live.id, live);
     live.session.onClose((info) => void this.onSessionClosed(live, info));
     this.armIdle(live);
     this.ensureSweeper();
-    this.deps.metrics?.instancesActive.record(this.live.size, {
-      kind: live.handle ? 'sandbox' : 'remote',
-    });
+    this.recordActive(live);
   }
 
   private idleMs(live: LiveInstance): number {
@@ -736,8 +759,7 @@ export class InstanceManager {
   /** The server exited, the socket closed, or another owner took over (8.6, 21.2). */
   private async onSessionClosed(live: LiveInstance, info: CloseInfo): Promise<void> {
     if (live.stopping || this.live.get(live.id) !== live) return;
-    this.live.delete(live.id);
-    if (live.idleTimer) clearTimeout(live.idleTimer);
+    this.forget(live);
     await live.continuations.closeAll().catch(() => undefined);
     for (const waiter of live.drainWaiters.splice(0)) waiter();
     if (info.closeCode === CLOSE_CODE_REPLACED) {
@@ -767,8 +789,9 @@ export class InstanceManager {
     const live = this.live.get(instanceId);
     if (!live) return;
     live.stopping = true;
-    this.live.delete(instanceId);
-    if (live.idleTimer) clearTimeout(live.idleTimer);
+    this.forget(live);
+    await live.continuations.closeAll().catch(() => undefined);
+    for (const waiter of live.drainWaiters.splice(0)) waiter();
     await live.session.close().catch(() => undefined);
   }
 
@@ -799,6 +822,7 @@ export class InstanceManager {
       }
     }
     this.live.delete(instanceId);
+    this.recordActive(live);
     const done = instanceStateMachine(live.state, { type: 'stopped' });
     if (done.ok) live.state = done.state;
     await this.deps.leases.release(instanceId);

@@ -24,6 +24,12 @@ const fakeRedis = () => {
       counters.set(key, next);
       return next;
     },
+    set: async (key: string, value: string, _ex: 'EX', seconds: number, _nx: 'NX') => {
+      if (counters.has(key)) return null;
+      counters.set(key, Number(value));
+      ttls.set(key, seconds);
+      return 'OK';
+    },
     expire: async (key: string, seconds: number) => {
       ttls.set(key, seconds);
       return 1;
@@ -33,6 +39,18 @@ const fakeRedis = () => {
 };
 
 describe('22.3 login throttle', () => {
+  it('MED-21 the window is set together with the counter, so a crash cannot leave it without one', async () => {
+    const redis = fakeRedis();
+    redis.expire = async () => {
+      throw new Error('connection lost');
+    };
+    const infra = fakeInfra({ redis });
+    await recordFailure(infra, IP_RULE, '1.2.3.4').catch(() => undefined);
+    await recordFailure(infra, IP_RULE, '1.2.3.4').catch(() => undefined);
+    expect([...redis.ttls.values()]).toEqual([IP_RULE.windowSeconds]);
+    expect([...redis.counters.values()]).toEqual([2]);
+  });
+
   it('does not block before the limit and blocks at it, reporting the remaining window', async () => {
     const redis = fakeRedis();
     const infra = fakeInfra({ redis });

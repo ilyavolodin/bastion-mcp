@@ -60,7 +60,10 @@ export const selectTraceCarrier = (
   };
   const fromMeta = pick((k) => meta?.[k]);
   if (fromMeta.traceparent !== undefined) return fromMeta;
-  return pick((k) => headers?.[k] ?? headers?.[k.toUpperCase()]);
+  const lower = Object.fromEntries(
+    Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+  );
+  return pick((k) => lower[k]);
 };
 
 /** Extract the parent context for a downstream request (15.2). */

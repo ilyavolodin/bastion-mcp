@@ -1,4 +1,4 @@
-import { extractReferences } from '@bastion-mcp/core';
+import { extractReferences, UpstreamUnavailableError } from '@bastion-mcp/core';
 import type { EraCache } from '../connectors/era-cache';
 import type { UpstreamConnector, UpstreamSession } from '../connectors/types';
 import {
@@ -10,6 +10,7 @@ import {
   type ResolvedInstallation,
   systemClock,
 } from '../ports';
+import { type Flight, joinFlight } from '../shared-flight';
 import { UPSTREAM_TIMEOUTS_MS } from '../timeouts';
 
 /**
@@ -47,7 +48,9 @@ export type PoolConnectResult =
 
 export class RemotePool {
   private readonly entries = new Map<string, Entry>();
-  private readonly connecting = new Map<string, Promise<PoolConnectResult>>();
+  private readonly connecting = new Map<string, Flight<PoolConnectResult>>();
+  /** Raised by `closeAll`: a connect that started before it must not leave a session behind. */
+  private generation = 0;
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private readonly clock: Clock;
   private readonly logger: Logger;
@@ -86,13 +89,9 @@ export class RemotePool {
       return { era: 'modern', session: entry.session };
     }
     if (entry) this.drop(key);
-    const pending = this.connecting.get(key);
-    if (pending) return pending;
-    const run = this.connect(key, installation, principal, credential, signal).finally(() =>
-      this.connecting.delete(key),
+    return joinFlight(this.connecting, key, signal, (shared) =>
+      this.connect(key, installation, principal, credential, shared),
     );
-    this.connecting.set(key, run);
-    return run;
   }
 
   private async connect(
@@ -102,6 +101,7 @@ export class RemotePool {
     credential: ResolvedCredential,
     signal: AbortSignal,
   ): Promise<PoolConnectResult> {
+    const generation = this.generation;
     const prior = await this.options.eraCache.get(
       installation.installationId,
       credential.credentialHash,
@@ -130,6 +130,12 @@ export class RemotePool {
       // A legacy remote needs an owner worker and its session id (21.2): hand over to the instance path.
       await session.close().catch(() => undefined);
       return { era: 'legacy' };
+    }
+    if (generation !== this.generation) {
+      await session.close().catch(() => undefined);
+      throw new UpstreamUnavailableError('the connection pool was closed while connecting', {
+        installation: installation.slug,
+      });
     }
     this.entries.set(key, {
       session,
@@ -172,6 +178,7 @@ export class RemotePool {
   }
 
   async closeAll(): Promise<void> {
+    this.generation += 1;
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
     const sessions = [...this.entries.values()].map((e) => e.session);

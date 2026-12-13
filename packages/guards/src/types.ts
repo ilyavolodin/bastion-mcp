@@ -187,6 +187,8 @@ export type RiskState = { score: number; updatedAt: number };
 export interface RiskStore {
   get(principalId: string, clientId: string): Promise<RiskState | null>;
   set(principalId: string, clientId: string, state: RiskState): Promise<void>;
+  /** Decays the stored score and adds `delta` in one step, where the store is shared by several processes. */
+  add?(principalId: string, clientId: string, delta: number, now: number): Promise<RiskState>;
 }
 
 export interface Clock {

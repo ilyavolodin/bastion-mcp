@@ -3,6 +3,9 @@ import { uuidv7 } from 'uuidv7';
 /** UUIDv7 (time-sortable), generated in the application (2). `unixTsMs` exists for deterministic tests. */
 export const newId = (unixTsMs?: number): string => {
   if (unixTsMs === undefined) return uuidv7();
+  if (!Number.isInteger(unixTsMs) || unixTsMs < 0 || unixTsMs >= 2 ** 48) {
+    throw new RangeError(`not a UUIDv7 timestamp: ${unixTsMs}`);
+  }
   // The package has no timestamp parameter; build from its generator for a fixed instant.
   const base = uuidv7().replace(/-/g, '');
   const ts = unixTsMs.toString(16).padStart(12, '0');

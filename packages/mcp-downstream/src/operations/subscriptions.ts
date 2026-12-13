@@ -40,7 +40,11 @@ const subscription = (
           const decision = deps.policy.current().authorize({
             principal: deps.toPolicyPrincipal(ctx.principal, profile),
             action: 'subscribeResource',
-            resource: { type: 'Resource', installation: installationData(installation), uri },
+            resource: {
+              type: 'Resource',
+              installation: installationData(installation),
+              uri: routed.target.upstreamUri,
+            },
             context: policyContextOf(ctx, deps.clock.now()),
           });
           record.policyReasons = decision.reasons;

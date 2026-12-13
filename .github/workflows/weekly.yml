@@ -40,11 +40,11 @@ jobs:
       - uses: helm/kind-action@06c1ae10762d3b9c1644e7fe69596ae519e015a2 # v1.15.0
         with:
           install_only: true
-      - name: Unit tests of the load harness (pure parts)
-        run: pnpm exec vitest run --root packages/testkit/load
       - name: Install the generator (standalone package, pinned SDK 2.2.0)
         working-directory: packages/testkit/load
         run: pnpm install --ignore-workspace --frozen-lockfile
+      - name: Unit tests of the load harness (pure parts)
+        run: pnpm exec vitest run --root packages/testkit/load
       - name: Cluster and chart
         run: |
           HELM_EXTRA_ARGS="--set worker.replicas=6" deploy/kind/setup.sh
@@ -55,12 +55,15 @@ jobs:
       - name: Run scenarios
         env:
           BASTION_LOAD_TOKEN: ${{ secrets.BASTION_LOAD_TOKEN }}
+          # Through the environment, never pasted into the script: the input is free text.
+          SCENARIOS: ${{ inputs.scenarios || 'call-guards-off call-guards-default list-30 cold-start forwarded-calls listen-streams' }}
         working-directory: packages/testkit/load
         run: |
+          set -f
           mkdir -p results
           kubectl -n bastion port-forward svc/bastion-worker 18080:8080 &
           sleep 5
-          for s in ${{ inputs.scenarios || 'call-guards-off call-guards-default list-30 cold-start forwarded-calls listen-streams' }}; do
+          for s in $SCENARIOS; do
             case "$s" in
               call-guards-off|call-guards-default)
                 pnpm exec tsx src/cli.ts run --scenario "$s" --url http://127.0.0.1:18080/mcp/i/echo --direct-url "$FAKE_UPSTREAM_URL" ;;

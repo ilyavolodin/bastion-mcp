@@ -62,12 +62,15 @@ export const validateTemplate = (template: string): void => {
   for (const ref of extractReferences(template)) parseReference(ref);
 };
 
+const ownValue = (record: Record<string, string> | undefined, field: string) =>
+  record && Object.hasOwn(record, field) ? record[field] : undefined;
+
 const lookup = (ctx: TemplateContext, namespace: string, field: string): string | undefined => {
   switch (namespace) {
     case 'var':
-      return ctx.var?.[field];
+      return ownValue(ctx.var, field);
     case 'secret':
-      return ctx.secret?.[field];
+      return ownValue(ctx.secret, field);
     case 'oauth':
       return ctx.oauth?.accessToken;
     case 'sandbox':

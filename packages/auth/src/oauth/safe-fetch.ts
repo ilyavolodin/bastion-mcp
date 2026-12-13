@@ -71,7 +71,7 @@ export type PinnedDispatcherPool = {
   close(): Promise<void>;
 };
 
-const createPinnedDispatcherPool = (): PinnedDispatcherPool => {
+export const createPinnedDispatcherPool = (): PinnedDispatcherPool => {
   const agents = new Map<string, Agent>();
   return {
     get(target) {

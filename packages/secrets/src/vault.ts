@@ -1,6 +1,6 @@
 import { newId } from '@bastion-mcp/core';
 import { decryptSecret, encryptSecret } from './envelope';
-import { SecretNotFoundError } from './errors';
+import { SecretConflictError, SecretNotFoundError } from './errors';
 import type {
   KmsProvider,
   SecretKey,
@@ -8,6 +8,9 @@ import type {
   SecretRepository,
   SecretScope,
 } from './types';
+
+/** Concurrent writers of one secret are rare; a writer that loses this often is not going to win. */
+const MAX_WRITE_ATTEMPTS = 5;
 
 /**
  * Composes a KMS and a repository. The only method returning a value is `reveal` (for internal
@@ -24,15 +27,41 @@ export class SecretVault {
     key: SecretKey & { plaintext: Buffer | string },
     signal?: AbortSignal,
   ): Promise<SecretMetadata> {
-    const existing = await this.repo.get(key);
-    const version = existing ? existing.version + 1 : 1;
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+      const existing = await this.repo.get(key);
+      const written = await this.write(
+        key,
+        existing?.id ?? newId(),
+        (existing?.version ?? 0) + 1,
+        signal,
+      );
+      if (written) return written;
+    }
+    throw new SecretConflictError();
+  }
+
+  /** Writes the secret only when it does not exist yet; null when it does. */
+  async create(
+    key: SecretKey & { plaintext: Buffer | string },
+    signal?: AbortSignal,
+  ): Promise<SecretMetadata | null> {
+    if (await this.repo.get(key)) return null;
+    return this.write(key, newId(), 1, signal);
+  }
+
+  private async write(
+    key: SecretKey & { plaintext: Buffer | string },
+    id: string,
+    version: number,
+    signal: AbortSignal | undefined,
+  ): Promise<SecretMetadata | null> {
     const sealed = await encryptSecret(
       this.kms,
       { scope: key.scope, ownerId: key.ownerId, name: key.name, version, plaintext: key.plaintext },
       signal,
     );
     return this.repo.put({
-      id: existing?.id ?? newId(),
+      id,
       scope: key.scope,
       ownerId: key.ownerId,
       name: key.name,

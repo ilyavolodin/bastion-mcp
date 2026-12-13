@@ -8,6 +8,9 @@ export const authRedis = (redis: Redis): AuthRedisLike & OAuthRedisLike => ({
     if (ttlSeconds === undefined) await redis.set(key, value);
     else await redis.set(key, value, 'EX', ttlSeconds);
   },
+  async setIfAbsent(key, value, ttlSeconds) {
+    return (await redis.set(key, value, 'EX', ttlSeconds, 'NX')) === 'OK';
+  },
   async del(key) {
     await redis.del(key);
   },

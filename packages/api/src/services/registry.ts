@@ -292,7 +292,8 @@ export const searchServers = async (
       // Rows of a disabled source cannot be installed: they are listed only when asked for.
       enabledSourcesOnly: query.includeDisabled !== true,
       latestOnly: query.latestOnly !== false,
-      limit: query.limit,
+      // Only what still fits: the page never exceeds the limit and the cursor skips nothing.
+      limit: query.limit - items.length,
       cursor,
     });
     for (const row of page.items) {
@@ -695,11 +696,22 @@ const approverCandidates = async (
   return [...out.values()];
 };
 
+/** A disabled source or a blocked name is closed to requests and approvals, as it is to direct installs. */
+const requireAllowedServer = async (ctx: WriteCtx, sourceId: string, name: string) => {
+  const source = sourceOf(await registrySources.require(ctx, sourceId));
+  if (!source.enabled)
+    throw new ConflictApiError('this registry source is disabled', { code: 'source_disabled' });
+  if (!isNamespaceAllowed(await loadPolicy(ctx.deps, sourceId), name)) {
+    throw new ForbiddenApiError('the registry policy does not allow this server');
+  }
+  return source;
+};
+
 export const submitRequest = async (
   ctx: WriteCtx,
   body: { sourceId: string; name: string; version: string; justification: string },
 ): Promise<Row> => {
-  await registrySources.require(ctx, body.sourceId);
+  await requireAllowedServer(ctx, body.sourceId, body.name);
   await planFor(ctx.deps, body.sourceId, body.name, body.version);
   const open = await ctx.tx.store.find('install_requests', {
     requesterId: ctx.principal.id,
@@ -772,7 +784,7 @@ const requestById = async (deps: ApiDeps, id: string): Promise<Row> => {
 export const approveInstallRequest = async (ctx: WriteCtx, id: string) => {
   const row = await requestById(ctx.deps, id);
   const request = requestOf(row);
-  const source = sourceOf(await registrySources.require(ctx, request.sourceId));
+  const source = await requireAllowedServer(ctx, request.sourceId, request.serverName);
   const planned = await planFor(ctx.deps, request.sourceId, request.serverName, request.version);
   const policy = await loadPolicy(ctx.deps, request.sourceId);
   const approvalCtx: ApprovalContext = {

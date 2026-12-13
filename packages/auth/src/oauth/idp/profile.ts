@@ -1,4 +1,4 @@
-import { isRecord } from '@bastion-mcp/core';
+import { groupList, nameClaim, readClaim } from '../../claim-values';
 import type { ClaimMap, IdpConnection } from '../ports';
 
 /** Normalized user profile from an IdP (9.1). */
@@ -25,20 +25,6 @@ export const DEFAULT_CLAIM_MAP: ClaimMap = {
   sub: 'sub',
 };
 
-const read = (claims: Record<string, unknown>, path: string): unknown => {
-  if (path in claims) return claims[path];
-  // dotted paths such as `realm_access.roles`
-  return path.split('.').reduce<unknown>((value, part) => {
-    return isRecord(value) ? value[part] : undefined;
-  }, claims);
-};
-
-const asStringList = (value: unknown): string[] => {
-  if (typeof value === 'string') return value.length > 0 ? [value] : [];
-  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');
-  return [];
-};
-
 export const emailDomain = (email: string): string =>
   email.slice(email.lastIndexOf('@') + 1).toLowerCase();
 
@@ -55,10 +41,10 @@ export const mapClaims = (
   connection: IdpConnection,
 ): NormalizedProfile => {
   const map = connection.claimMap;
-  const sub = read(claims, map.sub);
+  const sub = readClaim(claims, map.sub);
   if (typeof sub !== 'string' || sub.length === 0)
     throw new IdpClaimError('IdP did not return a subject');
-  const email = read(claims, map.email);
+  const email = readClaim(claims, map.email);
   if (typeof email !== 'string' || !/^[^@\s]+@[^@\s]+$/.test(email)) {
     throw new IdpClaimError('IdP did not return an email address');
   }
@@ -66,12 +52,12 @@ export const mapClaims = (
   if (!isEmailDomainAllowed(connection, email)) {
     throw new IdpClaimError('email domain is not allowed for this connection');
   }
-  const name = read(claims, map.name);
+  const name = readClaim(claims, map.name);
   return {
     sub,
     email: email.toLowerCase(),
-    name: typeof name === 'string' && name.length > 0 ? name : email,
-    groups: asStringList(read(claims, map.groups)),
+    name: nameClaim(name) ?? email,
+    groups: groupList(readClaim(claims, map.groups)),
     issuer: connection.issuer,
     connectionId: connection.id,
   };

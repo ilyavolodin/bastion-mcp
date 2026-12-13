@@ -91,6 +91,9 @@ export type EgressProxy = {
 
 type DenyTarget = { host: string; port: number; ip?: string | null | undefined };
 
+/** Bytes a CONNECT client may send before it is told the tunnel is open. */
+const MAX_EARLY_BYTES = 64 * 1024;
+
 /**
  * What a refusal says. A 403 or 502 carries what was blocked and how to change it as the reason phrase of the status
  * line, because that is the one thing HTTP clients print (`ProxyError: 403 <phrase>`), and again in the body and in
@@ -256,7 +259,8 @@ export const createEgressProxy = (options: EgressProxyOptions): EgressProxy => {
       socket.end(body);
     } else {
       const lines = headers.map(([name, value]) => `${name}: ${value}`).join('\r\n');
-      socket.end(`HTTP/1.1 ${code} ${phrase}\r\n${lines}\r\n\r\n${body}`);
+      // Destroyed only once the refusal is flushed: destroying at once would reset the connection first.
+      socket.end(`HTTP/1.1 ${code} ${phrase}\r\n${lines}\r\n\r\n${body}`, () => socket.destroy());
     }
   };
 
@@ -352,17 +356,33 @@ export const createEgressProxy = (options: EgressProxyOptions): EgressProxy => {
       if (!connected) {
         audit.settle(outcome.resolvedIp, 'deny', 'connect-failed');
         deny(client, 'connect-failed', { ...parsed, ip: outcome.resolvedIp });
-      }
-      client.destroy();
+      } else client.destroy();
     });
+    // The client is read while the connect is pending, or its hang-up would go unnoticed until the timeout. What
+    // it sends early is held for the tunnel; more than a TLS hello or two is not a client waiting for the answer.
+    const early: Buffer[] = [];
+    let held = 0;
+    const hold = (chunk: Buffer): void => {
+      early.push(chunk);
+      held += chunk.length;
+      if (held > MAX_EARLY_BYTES) client.destroy();
+    };
+    const gaveUp = (): void => {
+      client.destroy();
+    };
+    client.on('data', hold);
+    client.once('end', gaveUp);
     upstream.once('connect', () => {
+      client.off('data', hold);
+      client.off('end', gaveUp);
       connected = true;
       clearTimeout(connectTimer);
       upstream.setTimeout(idleTimeout, () => upstream.destroy());
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      if (head.length > 0) {
-        counters.up += head.length;
-        upstream.write(head);
+      for (const chunk of [head, ...early]) {
+        if (chunk.length === 0) continue;
+        counters.up += chunk.length;
+        upstream.write(chunk);
       }
       client.on('data', (chunk: Buffer) => {
         counters.up += chunk.length;
@@ -376,9 +396,12 @@ export const createEgressProxy = (options: EgressProxyOptions): EgressProxy => {
     // The audit record and span are written when the tunnel closes, so byte counts are final.
     const teardown = (): void => {
       clearTimeout(connectTimer);
-      client.destroy();
+      // A refusal still being written destroys the socket itself.
+      if (connected || !client.writableEnded) client.destroy();
       upstream.destroy();
+      // Settles at most once: a client that gave up before the tunnel opened is recorded too.
       if (connected) audit.settle(outcome.resolvedIp, 'allow', outcome.via);
+      else audit.settle(outcome.resolvedIp, 'deny', 'connect-failed');
     };
     client.once('close', teardown);
     upstream.once('close', teardown);
@@ -405,7 +428,11 @@ export const createEgressProxy = (options: EgressProxyOptions): EgressProxy => {
       req.resume();
       return deny(res, 'bad-request');
     }
-    const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    // Normalized as a CONNECT authority is (`parseHostPort`): a trailing dot names the same host.
+    const host = url.hostname
+      .replace(/^\[|\]$/g, '')
+      .toLowerCase()
+      .replace(/\.$/, '');
     const port = url.port ? Number(url.port) : 80;
     const audit = beginAudit(identity, 'http', host, port);
     const { counters } = audit;
@@ -422,9 +449,19 @@ export const createEgressProxy = (options: EgressProxyOptions): EgressProxy => {
       path: `${url.pathname}${url.search}`,
       headers: { ...withoutHopByHop(req.headers), host: url.host },
       setHost: false,
-      timeout: connectTimeout,
       agent: false,
     });
+    // The connect has its own short limit; a server slow to answer gets the idle timeout, like a tunnel.
+    const connectTimer = setTimeout(
+      () => upstream.destroy(new Error('connect timeout')),
+      connectTimeout,
+    );
+    connectTimer.unref();
+    upstream.once('socket', (socket) => {
+      socket.once('connect', () => clearTimeout(connectTimer));
+    });
+    upstream.once('close', () => clearTimeout(connectTimer));
+    upstream.setTimeout(idleTimeout);
     req.on('data', (chunk: Buffer) => {
       counters.up += chunk.length;
     });

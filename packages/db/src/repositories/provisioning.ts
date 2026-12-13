@@ -5,6 +5,7 @@ import type { AuditContext } from './support';
 import {
   ConflictError,
   isUniqueViolation,
+  isUuid,
   mutate,
   type PrismaLike,
   type RepoContext,
@@ -396,7 +397,7 @@ const comparison = (
   if (!spec) return node.op === 'ne' ? {} : NEVER;
   const { column, kind } = spec;
   if (node.op === 'pr') {
-    if (kind === 'bool') return {};
+    if (kind === 'bool' || column === 'id') return {};
     return { AND: [{ [column]: { not: null } }, { NOT: { [column]: '' } }] };
   }
   if (kind === 'bool') {
@@ -405,13 +406,18 @@ const comparison = (
     return { [column]: active ? 'active' : { not: 'active' } };
   }
   const value = node.value === null ? '' : String(node.value);
-  const insensitive = column !== 'id';
-  const mode = insensitive ? { mode: 'insensitive' as const } : {};
+  // `id` is a UUID column: it has no substring operators, and Postgres refuses to compare it with other text.
+  if (column === 'id') {
+    if (node.op === 'eq') return isUuid(value) ? { id: value } : NEVER;
+    if (node.op === 'ne') return isUuid(value) ? { NOT: { id: value } } : {};
+    return NEVER;
+  }
+  const mode = { mode: 'insensitive' as const };
   switch (node.op) {
     case 'eq':
-      return column === 'id' ? { id: value } : { [column]: { equals: value, ...mode } };
+      return { [column]: { equals: value, ...mode } };
     case 'ne':
-      return { NOT: column === 'id' ? { id: value } : { [column]: { equals: value, ...mode } } };
+      return { NOT: { [column]: { equals: value, ...mode } } };
     case 'co':
       return { [column]: { contains: value, ...mode } };
     case 'sw':

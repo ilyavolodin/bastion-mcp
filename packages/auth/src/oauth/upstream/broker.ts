@@ -39,7 +39,12 @@ import {
   type UpstreamTokenRow,
   type UpstreamTokenStore,
 } from '../ports';
-import { createSafeFetch, type OutboundPolicy } from '../safe-fetch';
+import {
+  createPinnedDispatcherPool,
+  createSafeFetch,
+  type OutboundPolicy,
+  type PinnedDispatcherPool,
+} from '../safe-fetch';
 import { connectUrl, upstreamCallbackUrl } from '../urls';
 import { resolveClientIdentity, type UpstreamOAuthClientSpec } from './client-identity';
 import { discoverUpstream, parseChallengeParams, type UpstreamDiscovery } from './discovery';
@@ -87,6 +92,8 @@ export type UpstreamAccessToken = {
 };
 
 export type BrokerDeps = {
+  /** Connections of the guarded fetch; the broker makes and closes its own by default. */
+  dispatchers?: PinnedDispatcherPool;
   host: string;
   orgName: string;
   stateKeyring: Keyring;
@@ -144,6 +151,7 @@ export class UpstreamOAuthBroker {
   private readonly clock: Clock;
   private readonly metrics: OAuthMetrics;
   private readonly safeFetch: FetchFn;
+  private readonly dispatchers: PinnedDispatcherPool;
   private readonly http: OAuthHttpOptions;
   private readonly discoveries: TtlCache<string, UpstreamDiscovery>;
   private readonly newId: () => string;
@@ -158,11 +166,17 @@ export class UpstreamOAuthBroker {
       max: DISCOVERY_CACHE_MAX,
       clock: this.clock,
     });
-    this.safeFetch = createSafeFetch(deps.fetch, deps.outbound ?? {});
+    this.dispatchers = deps.dispatchers ?? createPinnedDispatcherPool();
+    this.safeFetch = createSafeFetch(deps.fetch, deps.outbound ?? {}, this.dispatchers);
     this.http = {
       fetch: this.safeFetch,
       ...(deps.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
     };
+  }
+
+  /** Closes the pinned connections of the guarded fetch (shutdown and tests). */
+  close(): Promise<void> {
+    return this.dispatchers.close();
   }
 
   /** Exposes the SSRF-guarded fetch and discovery cache to the IdP-minted credential modes. */
@@ -229,11 +243,10 @@ export class UpstreamOAuthBroker {
     if (installation.auth.client.registration !== 'auto') return;
     const identity = await this.identityFor(installation.auth.client, discovery);
     if (identity.registration !== 'cimd') return;
-    await this.deps.redis.set(
-      redisKeys.upstreamCimdRejected(discovery.issuer),
-      '1',
-      CIMD_REJECTED_TTL_S,
-    );
+    // Only a hint for the retry: failing to keep it must not replace the upstream's own error.
+    await this.deps.redis
+      .set(redisKeys.upstreamCimdRejected(discovery.issuer), '1', CIMD_REJECTED_TTL_S)
+      .catch(() => undefined);
   }
 
   private async pendingStepUp(principalId: string, installationId: string): Promise<string[]> {
@@ -260,6 +273,7 @@ export class UpstreamOAuthBroker {
   async startAuthorization(
     principal: UpstreamPrincipal,
     installation: OAuthInstallation,
+    options: { returnTo?: string | undefined } = {},
   ): Promise<{ authorizationUrl: string }> {
     if (principal.type === 'service') {
       throw new OAuthProtocolError('service accounts cannot use interactive upstream OAuth');
@@ -282,6 +296,7 @@ export class UpstreamOAuthBroker {
         codeVerifier: verifier,
         issuer: discovery.issuer,
         scopes,
+        returnTo: options.returnTo,
       },
       this.deps.stateKeyring,
       this.clock,
@@ -304,7 +319,7 @@ export class UpstreamOAuthBroker {
   async completeAuthorization(
     principal: UpstreamPrincipal,
     query: string,
-  ): Promise<{ installationId: string; scopes: string[] }> {
+  ): Promise<{ installationId: string; scopes: string[]; returnTo?: string }> {
     const params = new URLSearchParams(query);
     const stateToken = params.get('state');
     if (!stateToken) throw new OAuthProtocolError('callback is missing state');
@@ -354,7 +369,11 @@ export class UpstreamOAuthBroker {
       scopes,
     });
     await this.deps.redis.del(redisKeys.upstreamStepUp(principal.id, installation.id));
-    return { installationId: installation.id, scopes };
+    return {
+      installationId: installation.id,
+      scopes,
+      ...(state.returnTo === undefined ? {} : { returnTo: state.returnTo }),
+    };
   }
 
   private async store(args: {

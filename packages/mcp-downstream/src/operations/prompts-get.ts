@@ -71,7 +71,11 @@ export const createPromptsGet = (deps: OperationDeps): Operation => ({
           item: { kind: 'prompt', name },
           policy: {
             action: 'getPrompt',
-            resource: { type: 'Prompt', installation: installationData(installation), name },
+            resource: {
+              type: 'Prompt',
+              installation: installationData(installation),
+              name: route.upstreamName,
+            },
           },
           request: {
             root: { arguments: mapped.arguments },

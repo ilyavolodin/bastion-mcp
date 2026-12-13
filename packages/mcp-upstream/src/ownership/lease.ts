@@ -28,6 +28,7 @@ export type LeaseManagerOptions = {
 
 export class LeaseManager {
   private readonly owned = new Map<string, Owned>();
+  private renewing = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly clock: Clock;
   private readonly logger: Logger;
@@ -113,6 +114,17 @@ export class LeaseManager {
 
   /** One renewal pass (also called by tests). */
   async renewAll(): Promise<void> {
+    // A pass slower than the interval must not be overtaken by the next one.
+    if (this.renewing) return;
+    this.renewing = true;
+    try {
+      await this.renewOwned();
+    } finally {
+      this.renewing = false;
+    }
+  }
+
+  private async renewOwned(): Promise<void> {
     const me = this.workerId;
     for (const [instanceId, owned] of [...this.owned]) {
       let lost = false;
@@ -131,6 +143,8 @@ export class LeaseManager {
         // The lease expires on its own after its TTL: past that point somebody else may own it.
         if (this.clock.now() - owned.lastRenewedAt >= this.ttlMs) lost = true;
       }
+      // Released and acquired again while Redis answered: the answer is about the old lease.
+      if (this.owned.get(instanceId) !== owned) continue;
       if (lost) {
         this.owned.delete(instanceId);
         this.logger.warn('lease lost, closing the instance connection', { instanceId });

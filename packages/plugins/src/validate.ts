@@ -252,6 +252,24 @@ const fromPnpmLock = (text: string): OsvPackage[] => {
   return out;
 };
 
+/** `bun.lock` is JSON with trailing commas; each entry of `packages` starts with `name@version`. */
+const fromBunLock = (text: string): OsvPackage[] => {
+  const data = JSON.parse(text.replace(/,(\s*[}\]])/g, '$1')) as {
+    packages?: Record<string, unknown>;
+  };
+  const out: OsvPackage[] = [];
+  for (const entry of Object.values(data.packages ?? {})) {
+    const spec: unknown = Array.isArray(entry) ? entry[0] : undefined;
+    if (typeof spec !== 'string') continue;
+    const at = spec.lastIndexOf('@');
+    const version = spec.slice(at + 1);
+    if (at > 0 && EXACT.test(version)) {
+      out.push({ ecosystem: 'npm', name: spec.slice(0, at), version });
+    }
+  }
+  return out;
+};
+
 /** Packages declared by the dependency files of a plugin, deduplicated and sorted. */
 export const collectOsvPackages = (files: readonly PluginFile[]): OsvPackage[] => {
   const found = new Map<string, OsvPackage>();
@@ -266,6 +284,7 @@ export const collectOsvPackages = (files: readonly PluginFile[]): OsvPackage[] =
         packages = fromPackageLock(JSON.parse(text));
       } else if (base === 'yarn.lock') packages = fromYarnLock(text);
       else if (base === 'pnpm-lock.yaml') packages = fromPnpmLock(text);
+      else if (base === 'bun.lock') packages = fromBunLock(text);
       else if (base.startsWith('requirements')) packages = fromRequirements(text);
     } catch {
       // An unparsable dependency file contributes nothing; the guards scan still sees its text.

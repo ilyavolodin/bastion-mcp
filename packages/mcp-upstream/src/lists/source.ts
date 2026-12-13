@@ -39,7 +39,7 @@ import {
 } from '../ports';
 import type { SessionInfo, UpstreamService } from '../service/service';
 import type { JsonObject, UpstreamCallContext, UpstreamOutcome } from '../types';
-import { type CachedList, ListCache, ReadCache } from './cache';
+import { type CachedList, ListCache, LRU_ENTRIES, Lru, ReadCache } from './cache';
 import { LIST_ITEM_KEY, LIST_METHODS, type ListMethod, minDefined } from './kinds';
 
 /**
@@ -85,6 +85,8 @@ export const readAllPages = async (
   const items: unknown[] = [];
   let cursor: string | undefined;
   let ttlMs: number | undefined;
+  /** A cursor seen twice means the upstream pages in a circle. */
+  const seen = new Set<string>();
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const result = await fetchPage(cursor);
     const batch = Array.isArray(result[resultKey]) ? (result[resultKey] as unknown[]) : [];
@@ -101,6 +103,8 @@ export const readAllPages = async (
         ? result.nextCursor
         : undefined;
     if (cursor === undefined) return { items, truncated: false, ttlMs };
+    if (seen.has(cursor)) break;
+    seen.add(cursor);
   }
   return { items, truncated: true, ttlMs };
 };
@@ -208,7 +212,7 @@ export class UpstreamLists implements UpstreamItemSource, UpstreamCaller {
   private readonly inflight = new Map<string, Promise<UpstreamListResult>>();
   private readonly refreshing = new Set<string>();
   private readonly listing = new Set<string>();
-  private readonly lastLive = new Map<string, number>();
+  private readonly lastLive = new Lru<number>(LRU_ENTRIES);
 
   constructor(private readonly deps: ListsDeps) {
     this.clock = deps.clock ?? systemClock;

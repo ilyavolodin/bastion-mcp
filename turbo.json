@@ -11,9 +11,15 @@
     },
     "test": {
       "dependsOn": ["^generate", "generate"],
-      "env": ["FUZZ_RUNS", "BASTION_SKIP_DOCKER", "BASTION_TEST_IMAGE", "BASTION_PERF_STRICT"],
+      "env": [
+        "FUZZ_RUNS",
+        "BASTION_SKIP_DOCKER",
+        "BASTION_TEST_IMAGE",
+        "BASTION_PERF_STRICT",
+        "BASTION_PERF_FACTOR",
+        "UPDATE_GOLDEN"
+      ],
       "passThroughEnv": [
-        "UPDATE_GOLDEN",
         "API_TEST_LOG",
         "BASTION_WEB_DIST",
         "BASTION_TEST_KEYCHAIN",
@@ -23,15 +29,27 @@
     },
     "test:perf": {
       "dependsOn": ["^generate", "generate"],
-      "env": ["FUZZ_RUNS", "BASTION_SKIP_DOCKER", "BASTION_TEST_IMAGE", "BASTION_PERF_STRICT"],
+      "env": [
+        "FUZZ_RUNS",
+        "BASTION_SKIP_DOCKER",
+        "BASTION_TEST_IMAGE",
+        "BASTION_PERF_STRICT",
+        "BASTION_PERF_FACTOR"
+      ],
       "passThroughEnv": ["API_TEST_LOG", "BASTION_TEST_KEYCHAIN", "DOCKER_HOST", "TESTCONTAINERS_*"]
     },
     "test:coverage": {
       "dependsOn": ["^generate", "generate"],
       "outputs": ["coverage/**"],
-      "env": ["FUZZ_RUNS", "BASTION_SKIP_DOCKER", "BASTION_TEST_IMAGE", "BASTION_PERF_STRICT"],
+      "env": [
+        "FUZZ_RUNS",
+        "BASTION_SKIP_DOCKER",
+        "BASTION_TEST_IMAGE",
+        "BASTION_PERF_STRICT",
+        "BASTION_PERF_FACTOR",
+        "UPDATE_GOLDEN"
+      ],
       "passThroughEnv": [
-        "UPDATE_GOLDEN",
         "API_TEST_LOG",
         "BASTION_WEB_DIST",
         "BASTION_TEST_KEYCHAIN",

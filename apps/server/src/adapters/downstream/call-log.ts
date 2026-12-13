@@ -14,7 +14,7 @@ export const createCallLog = (
   settings: Pick<SettingsCache, 'get'>,
 ): CallLogPort & { flush(): Promise<void>; close(): Promise<void> } => {
   const writer = new CallLogWriter({
-    sink: (rows) => infra.repos.callLog.insertBatch(rows as never),
+    sink: (rows) => infra.repos.callLog.insertBatch(rows),
     onDropped: (count) => infra.metrics.calllogDropped.add(count),
     capturePreviews: () => settings.get().logs.capturePreviews,
     onSinkError: (error, retryInMs) =>

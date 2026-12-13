@@ -179,7 +179,7 @@ describe('8.7 pinned package extraction', () => {
     expect(() => parseRequirements('requests>=2')).toThrow(/pinned/);
     expect(() => assertAllRequirementsHashed('a==1.0\n')).toThrow(/hashes/);
     expect(() => assertAllRequirementsHashed(REQS)).not.toThrow();
-    expect(parseRequirements(`a==1.0 --hash=${H}\n-i https://x\n`)[0]?.hashes).toEqual([H]);
+    expect(() => parseRequirements(`a==1.0 --hash=${H}\n-i https://x\n`)).toThrow(/pip option/);
   });
 });
 

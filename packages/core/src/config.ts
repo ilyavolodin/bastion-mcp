@@ -1,5 +1,6 @@
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { isValidCidr } from './net';
 
 /**
  * Deployment configuration (19.1). Everything is validated with zod at start; the loader refuses to
@@ -35,6 +36,12 @@ const csv = z
       .filter(Boolean),
   );
 
+const cidrList = csv.superRefine((values, ctx) => {
+  for (const value of values.filter((v) => !isValidCidr(v))) {
+    ctx.addIssue({ code: 'custom', message: `invalid CIDR "${value}" (expected address/prefix)` });
+  }
+});
+
 const isLoopbackHost = (host: string): boolean =>
   host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
 
@@ -46,7 +53,7 @@ const envSchema = z
     BASTION_INTERNAL_PORT: int(7443, 1, 65535),
     BASTION_EGRESS_PORT: int(3128, 1, 65535),
     BASTION_INTERNAL_SECRET: z.string().min(32, 'must be at least 32 bytes'),
-    BASTION_INTERNAL_SECRET_PREVIOUS: optionalString,
+    BASTION_INTERNAL_SECRET_PREVIOUS: z.string().min(32, 'must be at least 32 bytes').optional(),
     BASTION_DATABASE_URL: z.string().min(1),
     BASTION_DATABASE_REPLICA_URL: optionalString,
     BASTION_DATABASE_POOL_MAX: int(20, 1),
@@ -65,9 +72,10 @@ const envSchema = z
     BASTION_NPM_REGISTRY: z.string().url().default('https://registry.npmjs.org'),
     BASTION_PYPI_INDEX_URL: z.string().url().default('https://pypi.org/simple'),
     BASTION_OSV_CHECK: bool(true),
-    BASTION_CLUSTER_CIDRS: csv,
-    BASTION_PRIVATE_UPSTREAM_CIDRS: csv,
+    BASTION_CLUSTER_CIDRS: cidrList,
+    BASTION_PRIVATE_UPSTREAM_CIDRS: cidrList,
     BASTION_INSECURE_UPSTREAM_HOSTS: csv,
+    BASTION_TRUSTED_PROXIES: optionalString,
     BASTION_EXTRA_CA_CERTS: optionalString,
     BASTION_LEGACY_MAX_SESSIONS_PER_PRINCIPAL: int(20, 1),
     BASTION_LIST_CACHE_TTL_MS: int(300_000),
@@ -152,6 +160,7 @@ const toConfig = (env: z.infer<typeof envSchema>) => {
     clusterCidrs: env.BASTION_CLUSTER_CIDRS,
     privateUpstreamCidrs: env.BASTION_PRIVATE_UPSTREAM_CIDRS,
     insecureUpstreamHosts: env.BASTION_INSECURE_UPSTREAM_HOSTS,
+    trustedProxies: env.BASTION_TRUSTED_PROXIES,
     extraCaCerts: env.BASTION_EXTRA_CA_CERTS,
     legacyMaxSessionsPerPrincipal: env.BASTION_LEGACY_MAX_SESSIONS_PER_PRINCIPAL,
     listCacheTtlMs: env.BASTION_LIST_CACHE_TTL_MS,
@@ -180,11 +189,18 @@ export const parseConfigFile = (yamlText: string): Record<string, string> => {
   if (typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new ConfigError([{ path: '(file)', message: 'expected a mapping of BASTION_* keys' }]);
   }
+  const isScalar = (value: unknown) => value === null || typeof value !== 'object';
+  const entries = Object.entries(parsed as Record<string, unknown>).filter(
+    ([, value]) => value !== null,
+  );
+  const nested = entries.filter(([, v]) => !(Array.isArray(v) ? v.every(isScalar) : isScalar(v)));
+  if (nested.length > 0) {
+    throw new ConfigError(
+      nested.map(([path]) => ({ path, message: 'expected a value or a list of values' })),
+    );
+  }
   return Object.fromEntries(
-    Object.entries(parsed as Record<string, unknown>).map(([key, value]) => [
-      key,
-      Array.isArray(value) ? value.join(',') : String(value),
-    ]),
+    entries.map(([key, value]) => [key, Array.isArray(value) ? value.join(',') : String(value)]),
   );
 };
 

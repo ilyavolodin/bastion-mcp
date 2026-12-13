@@ -35,7 +35,8 @@ export const parsePath = (path: string): PathToken[] => {
     if (ch === '[') {
       if (path.charAt(i + 1) === '"') {
         let j = i + 2;
-        while (j < n && !(path.charAt(j) === '"' && path.charAt(j - 1) !== '\\')) j++;
+        // A backslash escapes the next character, itself included.
+        while (j < n && path.charAt(j) !== '"') j += path.charAt(j) === '\\' ? 2 : 1;
         if (j >= n || path.charAt(j + 1) !== ']') throw new SyntaxError(`bad path: ${path}`);
         const raw = path.slice(i + 1, j + 1);
         const parsed: unknown = JSON.parse(raw);

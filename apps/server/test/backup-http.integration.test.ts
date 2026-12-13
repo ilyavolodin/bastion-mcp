@@ -49,9 +49,15 @@ describe.skipIf(!haveDocker())('backup and maintenance over HTTP', () => {
     });
     email = printed[0]?.email ?? '';
     password = printed[0]?.password ?? '';
+    // A JSON sign-in sends the CSRF token as cookie and header, like the console.
+    const token = 'j'.repeat(43);
     const login = await stack.fetch(stack.url('/auth/local'), {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        cookie: `bastion_csrf=${token}`,
+        'x-bastion-csrf': token,
+      },
       body: JSON.stringify({ email, password }),
     });
     const set = login.headers.getSetCookie().map((c) => c.split(';')[0] ?? '');

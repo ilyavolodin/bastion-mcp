@@ -18,6 +18,7 @@ import { cn } from '@/lib/cn';
 import { fieldErrors } from '@/lib/form-errors';
 import { CEDAR_SAMPLE_NEW } from '../cedar-sample';
 import { type PolicyTest, policyFormSchema, toMarkers } from '../forms';
+import { currentReport } from './cedar-report';
 import { TestBuilder } from './test-builder';
 
 type CustomPolicy = Schemas['CustomPolicy'];
@@ -61,7 +62,7 @@ export function CedarDialog({
     if (!open || !cedar || settledCedar !== cedar || settledTests !== tests) return;
     runValidate({ cedar, tests });
   }, [open, cedar, tests, settledCedar, settledTests, runValidate]);
-  const report = validate.data;
+  const report = currentReport(validate.data, validate.variables, cedar);
   const errors = report?.errors ?? [];
   const failing = (report?.tests ?? []).filter((t) => !t.passed);
   const problems = [

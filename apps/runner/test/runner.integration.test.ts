@@ -272,7 +272,13 @@ describe('8.3 runner (real HTTP + WebSocket, fake stdio server)', () => {
     await vi.waitFor(async () => expect(await client.health()).toEqual({ state: 'bound' }), {
       timeout: 10_000,
     });
-    // state is bound after the exit, so stdio is refused: the manager restarts instead
+    // The runner is bound again, but the exit is still owed: one connection collects it, then stdio is refused.
+    const second = await client.openStdio();
+    const exit = new Promise<unknown>((resolve) => {
+      second.handlers = { onexit: resolve };
+    });
+    expect(await exit).toMatchObject({ code: expect.any(Number) });
+    await second.close();
     await expect(client.openStdio()).rejects.toMatchObject({ status: 409 });
   });
 

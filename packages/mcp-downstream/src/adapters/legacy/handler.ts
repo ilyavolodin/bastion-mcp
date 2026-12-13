@@ -97,7 +97,7 @@ const sendJson = sendResponse;
 const sendStatus = (res: ServerResponse, status: number, headers: Record<string, string> = {}) =>
   sendResponse(res, status, undefined, headers);
 
-class LegacyHandler implements LegacyAdapter {
+export class LegacyHandler implements LegacyAdapter {
   private readonly store: LegacySessionStore;
   private readonly clock: Clock;
   private readonly logger: Logger;
@@ -555,7 +555,9 @@ class LegacyHandler implements LegacyAdapter {
       timer = setTimeout(() => resolve(timeoutAnswer(method)), timeoutMs);
       timer.unref?.();
       onAbort = () => resolve(timeoutAnswer(method));
-      signal.addEventListener('abort', onAbort, { once: true });
+      // An already aborted signal fires no event.
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
     });
     sse.write({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
     try {

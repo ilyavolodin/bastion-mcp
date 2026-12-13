@@ -306,9 +306,15 @@ describe.skipIf(!haveDocker())(
           expect((await attempt(EMAIL, `wrong again ${i}`, `10.2.2.${i + 1}`)).status).toBe(401);
         }
         for (let i = 0; i < 2; i++) await attempt(EMAIL, 'wrong again x', `10.3.3.${i + 1}`);
+        const token = 'j'.repeat(43);
         const json = await stack.fetch(url('/auth/local'), {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.4.4.4' },
+          headers: {
+            'content-type': 'application/json',
+            'x-forwarded-for': '10.4.4.4',
+            cookie: `bastion_csrf=${token}`,
+            'x-bastion-csrf': token,
+          },
           body: JSON.stringify({ email: EMAIL, password: bootstrapPassword }),
         });
         expect(json.status).toBe(429);

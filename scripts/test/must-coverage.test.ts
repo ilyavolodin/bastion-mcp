@@ -101,3 +101,11 @@ describe('23.5 collectCoveredIds', () => {
     }
   });
 });
+
+describe('LOW-16 fenced code in the design document', () => {
+  it('holds no requirement and no heading', () => {
+    const fence = '```';
+    const text = `## 1. A\n\n${fence}\n## 2. B\nIt MUST not count.\n${fence}\n\n## 3. C\n\n${fence}\nMUST\n${fence}\n`;
+    expect(extractMustSections(text)).toEqual([]);
+  });
+});

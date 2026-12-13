@@ -205,7 +205,7 @@ describe('25.5 git commit', () => {
 describe('25.5 HTTPS manifest', () => {
   it('25.5 replaces each source with an archive source on the same origin with its sha256', () => {
     const content = buildReleaseContent(sampleItems(), ctx);
-    const record = { archives: content.archiveRecord };
+    const record = { seq: 3, archives: content.archiveRecord };
     const manifest = JSON.parse(
       decodeUtf8(
         renderHttpsManifest(content.claudeManifest, record, {
@@ -218,7 +218,7 @@ describe('25.5 HTTPS manifest', () => {
       name: 'notes',
       source: {
         source: 'archive',
-        url: 'https://mcp.example.com/plugins/acme-tools/archives/notes-1.0.0.zip',
+        url: 'https://mcp.example.com/plugins/acme-tools/archives/notes-1.0.0.zip?release=3',
         sha256: content.archiveRecord.notes?.sha256,
       },
       description: 'Note taking',
@@ -229,8 +229,8 @@ describe('25.5 HTTPS manifest', () => {
     const a = buildReleaseContent(sampleItems(), ctx);
     const b = buildReleaseContent(sampleItems(), ctx);
     const opts = { host: 'mcp.example.com', slug: 'acme-tools' };
-    expect(httpsManifestSha256(a.claudeManifest, { archives: a.archiveRecord }, opts)).toBe(
-      httpsManifestSha256(b.claudeManifest, { archives: b.archiveRecord }, opts),
+    expect(httpsManifestSha256(a.claudeManifest, { seq: 1, archives: a.archiveRecord }, opts)).toBe(
+      httpsManifestSha256(b.claudeManifest, { seq: 1, archives: b.archiveRecord }, opts),
     );
     const changed = buildReleaseContent(
       [
@@ -249,13 +249,21 @@ describe('25.5 HTTPS manifest', () => {
   it('25.5 fails when the release has no archive for a plugin', () => {
     const content = buildReleaseContent(sampleItems(), ctx);
     expect(() =>
-      renderHttpsManifest(content.claudeManifest, { archives: {} }, { host: 'h', slug: 's' }),
+      renderHttpsManifest(
+        content.claudeManifest,
+        { seq: 1, archives: {} },
+        { host: 'h', slug: 's' },
+      ),
     ).toThrow(/no archive/);
   });
 
   it('25.5 non-UTF8 manifest bytes are rejected', () => {
     expect(() =>
-      renderHttpsManifest(new Uint8Array([0xff, 0xfe]), { archives: {} }, { host: 'h', slug: 's' }),
+      renderHttpsManifest(
+        new Uint8Array([0xff, 0xfe]),
+        { seq: 1, archives: {} },
+        { host: 'h', slug: 's' },
+      ),
     ).toThrow(/UTF-8/);
     expect(parsePluginManifest(plainItem().manifest).name).toBe('notes');
   });

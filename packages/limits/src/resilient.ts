@@ -80,19 +80,38 @@ export class ResilientLimiter implements Limiter {
     if (this.degradedFlag && nowMs < this.nextProbeAt) {
       return this.fallback.check(op, rules, requestId);
     }
+    const work = this.primary.check(op, rules, requestId);
     try {
-      const admission = await withTimeout(this.primary.check(op, rules, requestId), this.timeoutMs);
+      const admission = await withTimeout(work, this.timeoutMs);
       this.setDegraded(false);
       return admission;
     } catch (error) {
       if (!(error instanceof LimiterBackendError)) throw error;
+      // The fallback decides this call, so whatever the store grants late is given back.
+      work.then(
+        (late) => Promise.allSettled([late.release(), late.refund()]),
+        () => undefined,
+      );
       this.nextProbeAt = nowMs + this.probeMs;
       this.setDegraded(true);
       return this.fallback.check(op, rules, requestId);
     }
   }
 
-  readUsage(rule: Rule, subjectId: string): Promise<Usage> {
-    return this.primary.readUsage(rule, subjectId);
+  async readUsage(rule: Rule, subjectId: string): Promise<Usage> {
+    const nowMs = this.clock.now().getTime();
+    if (this.degradedFlag && nowMs < this.nextProbeAt) {
+      return this.fallback.readUsage(rule, subjectId);
+    }
+    try {
+      const usage = await withTimeout(this.primary.readUsage(rule, subjectId), this.timeoutMs);
+      this.setDegraded(false);
+      return usage;
+    } catch (error) {
+      if (!(error instanceof LimiterBackendError)) throw error;
+      this.nextProbeAt = nowMs + this.probeMs;
+      this.setDegraded(true);
+      return this.fallback.readUsage(rule, subjectId);
+    }
   }
 }

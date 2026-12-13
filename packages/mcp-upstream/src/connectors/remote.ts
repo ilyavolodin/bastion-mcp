@@ -178,6 +178,8 @@ export const createRemoteFetch = (options: {
         ...(init as object),
         headers,
         dispatcher: options.agent,
+        // A redirect could lead past the egress rules and take the upstream credentials with it.
+        redirect: 'error',
       } as never,
     );
     return options.caps.wrap(response as unknown as Response);

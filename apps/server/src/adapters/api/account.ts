@@ -37,8 +37,8 @@ export const createAccountPorts = (
     );
     if (!result.ok) {
       if (result.reason === 'invalid_current') {
-        const count = await infra.redis.incr(key);
-        if (count === 1) await infra.redis.expire(key, PASSWORD_CHANGE_WINDOW_S);
+        await infra.redis.set(key, '0', 'EX', PASSWORD_CHANGE_WINDOW_S, 'NX');
+        await infra.redis.incr(key);
       }
       return result;
     }

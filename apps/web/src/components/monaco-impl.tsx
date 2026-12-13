@@ -15,7 +15,7 @@ import 'monaco-editor/editor/contrib/suggest/browser/suggestController.js';
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 import JsonWorker from 'monaco-editor/language/json/json.worker.js?worker';
 import { jsonDefaults } from 'monaco-editor/language/json/monaco.contribution.js';
-import { useEffect } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { registerCedar } from './cedar-language';
 import type { CodeEditorProps } from './code-editor';
 
@@ -45,6 +45,16 @@ const defineThemes = () => {
   });
 };
 
+const watchTheme = (changed: () => void) => {
+  const observer = new MutationObserver(changed);
+  observer.observe(document.documentElement, { attributeFilter: ['data-theme'] });
+  return () => observer.disconnect();
+};
+
+/** Follows the page's theme switch, which is an attribute on the root element. */
+const useDarkTheme = () =>
+  useSyncExternalStore(watchTheme, () => document.documentElement.dataset.theme === 'dark');
+
 export default function MonacoImpl({
   value,
   onChange,
@@ -55,8 +65,25 @@ export default function MonacoImpl({
   jsonSchema,
   markers,
 }: CodeEditorProps) {
-  const dark = document.documentElement.dataset.theme === 'dark';
+  const dark = useDarkTheme();
+  const [model, setModel] = useState<monaco.editor.ITextModel | null>(null);
   defineThemes();
+
+  useEffect(() => {
+    if (!model) return;
+    monaco.editor.setModelMarkers(
+      model,
+      'bastion',
+      (markers ?? []).map((m) => ({
+        startLineNumber: m.line,
+        endLineNumber: m.line,
+        startColumn: 1,
+        endColumn: 200,
+        message: m.message,
+        severity: monaco.MarkerSeverity.Error,
+      })),
+    );
+  }, [model, markers]);
 
   useEffect(() => {
     if (language !== 'json') return;
@@ -77,20 +104,7 @@ export default function MonacoImpl({
       theme={dark ? THEME.dark : THEME.light}
       onChange={(v) => onChange?.(v ?? '')}
       onMount={(editor) => {
-        const model = editor.getModel();
-        if (model && markers)
-          monaco.editor.setModelMarkers(
-            model,
-            'bastion',
-            markers.map((m) => ({
-              startLineNumber: m.line,
-              endLineNumber: m.line,
-              startColumn: 1,
-              endColumn: 200,
-              message: m.message,
-              severity: monaco.MarkerSeverity.Error,
-            })),
-          );
+        setModel(editor.getModel());
         editor.getDomNode()?.setAttribute('aria-label', ariaLabel);
       }}
       options={{

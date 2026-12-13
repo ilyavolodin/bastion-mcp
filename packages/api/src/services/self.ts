@@ -104,7 +104,9 @@ export const updateMe = async (ctx: WriteCtx, patch: { displayName?: string | un
     targetId: ctx.principal.id,
     diff: { changed: Object.keys(changes) },
   });
-  return { ...(await getMe(ctx)), updatedAt: row.updatedAt };
+  // Read through the transaction: outside it the write is not visible yet.
+  const me = await getMe({ ...ctx, deps: { ...ctx.deps, store: ctx.tx.store } });
+  return { ...me, updatedAt: row.updatedAt };
 };
 
 export const listNotifications = (

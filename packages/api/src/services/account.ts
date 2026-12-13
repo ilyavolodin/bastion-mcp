@@ -5,8 +5,9 @@ import type { WriteCtx } from './crud';
 export type PasswordChangeInput = { currentPassword: string; newPassword: string };
 
 /**
- * `POST /me/password` (9.1): a signed-in local user changes their own password. Wrong current passwords and
- * accounts without a local password both answer with the same field error, so the route reveals nothing else.
+ * `POST /me/password` (9.1): a signed-in local user changes their own password. A wrong current password and a
+ * new password against the policy are field errors; an account without a local password is told to use its
+ * identity provider, and repeated attempts are throttled.
  */
 export const changeOwnPassword = async (
   ctx: WriteCtx,

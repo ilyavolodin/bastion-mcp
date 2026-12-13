@@ -143,7 +143,7 @@ type LegacyDependency = { version?: unknown; dependencies?: Record<string, unkno
 
 const collectLegacy = (deps: Record<string, unknown>, out: Map<string, OsvPackage>): void => {
   for (const [name, raw] of Object.entries(deps)) {
-    const dep = raw as LegacyDependency;
+    const dep = (raw ?? {}) as LegacyDependency;
     if (typeof dep.version === 'string' && isExactVersion(dep.version)) {
       out.set(`${name}@${dep.version}`, { ecosystem: 'npm', name, version: dep.version });
     }
@@ -174,6 +174,8 @@ export const extractNpmPackages = (content: string): OsvPackage[] => {
 
 const REQUIREMENT = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)/;
 
+const HASH_OPTION = /--hash=(sha256:[0-9a-f]{64})(?=\s|\\|$)/g;
+
 export type ParsedRequirement = { name: string; version: string; hashes: string[] };
 
 /** Parses a `uv pip compile --generate-hashes` file: `name==version \` plus `--hash=sha256:...` lines. */
@@ -183,17 +185,21 @@ export const parseRequirements = (content: string): ParsedRequirement[] => {
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.trim();
     if (line === '' || line.startsWith('#')) continue;
-    const hash = /^--hash=(sha256:[0-9a-f]{64})/.exec(line);
-    if (hash && current) {
-      current.hashes.push(hash[1] as string);
+    // The only option a lockfile may carry: anything else (`--index-url`, `-r`, `-e`) pip would obey at install time.
+    if (/(^|\s)-/.test(line.replace(HASH_OPTION, ' ').replace(/\\$/, ''))) {
+      throw new SupplyChainError(`requirements lockfile has a pip option: "${line.slice(0, 80)}"`);
+    }
+    if (line.startsWith('-')) {
+      for (const inlineHash of line.matchAll(HASH_OPTION)) {
+        current?.hashes.push(inlineHash[1] as string);
+      }
       continue;
     }
-    if (line.startsWith('-')) continue;
     const match = REQUIREMENT.exec(line);
     if (!match)
       throw new SupplyChainError(`requirements line is not pinned with ==: "${line.slice(0, 80)}"`);
     current = { name: match[1] as string, version: match[2] as string, hashes: [] };
-    for (const inlineHash of line.matchAll(/--hash=(sha256:[0-9a-f]{64})/g)) {
+    for (const inlineHash of line.matchAll(HASH_OPTION)) {
       current.hashes.push(inlineHash[1] as string);
     }
     out.push(current);
