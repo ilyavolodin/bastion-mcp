@@ -9,6 +9,7 @@ import {
   guardProfileSchema,
   ORG_DEFAULT_PROFILE,
   type ProfileLayers,
+  RISK_HALF_LIFE_MS,
   type RiskState,
   type RiskStore,
 } from '@bastion-mcp/guards';
@@ -27,8 +28,24 @@ const createGuardCache = (infra: Infra): GuardCache => ({
   },
 });
 
+/** `addRisk` as one Redis script: replicas share the score, so reading and writing it must not interleave. */
+const ADD_RISK = `
+local raw = redis.call('GET', KEYS[1])
+local score = 0
+if raw then
+  local ok, state = pcall(cjson.decode, raw)
+  if ok and type(state) == 'table' and tonumber(state.score) and tonumber(state.updatedAt) then
+    local elapsed = math.max(0, tonumber(ARGV[2]) - state.updatedAt)
+    score = state.score * 0.5 ^ (elapsed / tonumber(ARGV[3]))
+  end
+end
+local next = cjson.encode({ score = score + tonumber(ARGV[1]), updatedAt = tonumber(ARGV[2]) })
+redis.call('SET', KEYS[1], next, 'EX', ARGV[4])
+return next
+`;
+
 /** Session risk store (13.7): `risk:{principalId}:{clientId}`, TTL 2 h. */
-const createRiskStore = (infra: Infra): RiskStore => ({
+export const createRiskStore = (infra: Infra): RiskStore => ({
   async get(principalId, clientId) {
     const raw = await infra.redis.get(redisKeys.risk(principalId, clientId));
     if (!raw) return null;
@@ -38,6 +55,18 @@ const createRiskStore = (infra: Infra): RiskStore => ({
     } catch {
       return null;
     }
+  },
+  async add(principalId, clientId, delta, now) {
+    const stored = await infra.redis.eval(
+      ADD_RISK,
+      1,
+      redisKeys.risk(principalId, clientId),
+      delta,
+      now,
+      RISK_HALF_LIFE_MS,
+      TTL.riskScore,
+    );
+    return riskStateSchema.parse(JSON.parse(String(stored)));
   },
   async set(principalId, clientId, state: RiskState) {
     await infra.redis.set(

@@ -3,7 +3,9 @@
  * reviews. Every type is the generated one (`Schemas`, `Res`, `Query`); what lives here is what the screens derive
  * from them (time slots, outcome groups, joined names, the worst guard verdict).
  */
+
 import { DAY, HOUR, MINUTE } from '@/lib/time';
+import { safeHref } from '../../lib/safe-url';
 import type { Body, CallOutcome, Query, Res, Schemas } from '../schema';
 
 export type CallRow = Schemas['CallRecord'];
@@ -31,7 +33,7 @@ export const BUCKET_MS: Record<Bucket, number> = { minute: MINUTE, hour: HOUR, d
 export const bucketFor = (range: StatsRange): Bucket =>
   range === '1h' ? 'minute' : range === '24h' ? 'hour' : 'day';
 
-export const rangeWindow = (range: StatsRange, now: number = Date.now()) => ({
+export const rangeWindow = (range: StatsRange, now: number) => ({
   from: new Date(now - RANGE_MS[range]).toISOString(),
   to: new Date(now).toISOString(),
 });
@@ -70,10 +72,7 @@ export const scopedFilters = (viewer: CallViewer, filters: CallFilters): CallFil
   return team ? { ...filters, team } : { ...filters, user: viewer.id };
 };
 
-export const callsQuery = (
-  filters: CallFilters,
-  now: number = Date.now(),
-): Query<'get', '/calls'> => ({
+export const callsQuery = (filters: CallFilters, now: number): Query<'get', '/calls'> => ({
   ...(filters.user ? { user: filters.user } : {}),
   ...(filters.team ? { team: filters.team } : {}),
   ...(filters.installationId ? { installation: filters.installationId } : {}),
@@ -95,7 +94,12 @@ export type CallBucket = {
   /** Only known when the series is built from call rows; the rollups carry no cold starts. */
   coldStarts: number;
 };
-export type CallSeries = { buckets: CallBucket[]; trend: 'up' | 'down' | 'flat' };
+export type CallSeries = {
+  buckets: CallBucket[];
+  trend: 'up' | 'down' | 'flat';
+  /** True when older calls were left out, so the earliest slots undercount. */
+  partial: boolean;
+};
 
 /** Outcomes that count as a success (an `input_required` round is not a failure). */
 export const isSuccess = (o: CallOutcome): boolean => o === 'ok' || o === 'input_required';
@@ -160,13 +164,14 @@ export const seriesFromStats = (
     if (slot) tally(slot, asOutcome(b.group), b.values.count ?? 0);
   }
   const buckets = [...byTs.values()];
-  return { buckets, trend: trendOf(buckets) };
+  return { buckets, trend: trendOf(buckets), partial: false };
 };
 
 /** The same series from call rows (installation and personal views, which the rollups cannot filter). */
 export const seriesFromCalls = (
   rows: readonly CallRow[],
   window: { from: number; to: number; step: number },
+  complete = true,
 ): CallSeries => {
   const byTs = new Map(
     slots(window.from, window.to, window.step).map((t) => [
@@ -182,7 +187,7 @@ export const seriesFromCalls = (
     if (r.coldStart) slot.coldStarts += 1;
   }
   const buckets = [...byTs.values()];
-  return { buckets, trend: trendOf(buckets) };
+  return { buckets, trend: trendOf(buckets), partial: !complete };
 };
 
 // --- latency, grouping, guards, sandboxes ------------------------------------------------------------------------
@@ -306,7 +311,8 @@ export const previewText = (value: unknown): string | null => {
 export const traceHref = (
   base: string | null | undefined,
   traceId: string | null,
-): string | null => (base && traceId ? `${base.replace(/\/$/, '')}/${traceId}` : null);
+): string | null =>
+  base && traceId ? (safeHref(`${base.replace(/\/$/, '')}/${traceId}`) ?? null) : null;
 
 /** The worst verdict among guard results (`error` ranks below `suspicious`: a failed guard proves nothing). */
 export const worstVerdict = (results: readonly { verdict: Verdict }[]): Verdict => {

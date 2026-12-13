@@ -216,6 +216,7 @@ function Editor({ detail }: { detail: CatalogEntryDetail | null }) {
         setS({ step: stepOfPath(e.errors[0]?.path ?? '') });
         return null;
       }
+      toast.error(e instanceof Error ? e.message : 'The draft could not be saved.');
       throw e;
     } finally {
       setSaving(false);

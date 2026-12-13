@@ -4,7 +4,6 @@ import type { Secret } from '../generated/client';
 import {
   type AuditContext,
   ConflictError,
-  isUniqueViolation,
   mutate,
   type PrismaLike,
   type RepoContext,
@@ -82,8 +81,11 @@ export const createSecretRepository = (
       return row ? toRecord(row) : null;
     },
 
-    /** Insert or replace the row for the key (the vault bumps `version` itself). */
-    async put(write: SecretWrite): Promise<SecretMetadata> {
+    /**
+     * Inserts the row, or replaces one still at `version - 1`. Null when another writer got there first: the vault
+     * seals again for the next version. Neither path raises, so a surrounding transaction stays usable.
+     */
+    put(write: SecretWrite): Promise<SecretMetadata | null> {
       const data = {
         ciphertext: toBytes(write.ciphertext),
         iv: toBytes(write.iv),
@@ -92,32 +94,34 @@ export const createSecretRepository = (
         kekRef: write.kekRef,
         version: write.version,
       };
-      const attempt = (): Promise<Secret> =>
-        mutate(ctx, async (tx, unit) => {
-          const existing = await tx.secret.findFirst({ where: where(write) });
-          const row = existing
-            ? await tx.secret.update({ where: { id: existing.id }, data })
-            : await tx.secret.create({
-                data: { id: write.id, ...where(write), ...data },
-              });
-          unit.audit(audit, {
-            action: existing ? 'secret.update' : 'secret.create',
-            targetType: 'secret',
-            targetId: row.id,
-            diff: {
-              before: null,
-              after: { scope: write.scope, name: write.name, version: row.version },
-            },
-          });
-          return row;
+      return mutate(ctx, async (tx, unit) => {
+        const existing = await tx.secret.findFirst({ where: where(write) });
+        if (existing && existing.version !== write.version - 1) return null;
+        const res = existing
+          ? await tx.secret.updateMany({
+              where: { id: existing.id, version: existing.version },
+              data,
+            })
+          : // ON CONFLICT DO NOTHING: a unique violation would abort the whole transaction.
+            await tx.secret.createMany({
+              data: [{ id: write.id, ...where(write), ...data }],
+              skipDuplicates: true,
+            });
+        if (res.count !== 1) return null;
+        const row = await tx.secret.findUniqueOrThrow({
+          where: { id: existing?.id ?? write.id },
         });
-      try {
-        return toMeta(await attempt());
-      } catch (error) {
-        // Two writers created the same key at once: the loser now updates the winner's row.
-        if (!isUniqueViolation(error)) throw error;
-        return toMeta(await attempt());
-      }
+        unit.audit(audit, {
+          action: existing ? 'secret.update' : 'secret.create',
+          targetType: 'secret',
+          targetId: row.id,
+          diff: {
+            before: null,
+            after: { scope: write.scope, name: write.name, version: row.version },
+          },
+        });
+        return toMeta(row);
+      });
     },
 
     async delete(key: SecretKey): Promise<boolean> {
@@ -180,9 +184,26 @@ export const createSecretRepository = (
       }));
     },
 
-    /** Replaces only `wrapped_dek` and `kek_ref`; ciphertext, iv, tag and version stay. */
-    async updateWrappedDek(id: string, wrappedDek: Buffer, kekRef: string): Promise<void> {
-      await db.secret.update({ where: { id }, data: { wrappedDek: toBytes(wrappedDek), kekRef } });
+    async getWrappedDek(id: string): Promise<WrappedDekRow | null> {
+      const row = await db.secret.findUnique({
+        where: { id },
+        select: { wrappedDek: true, kekRef: true },
+      });
+      return row ? { id, wrappedDek: Buffer.from(row.wrappedDek), kekRef: row.kekRef } : null;
+    },
+
+    /** Replaces only `wrapped_dek` and `kek_ref`, and only while the row still holds `previous`. */
+    async updateWrappedDek(
+      id: string,
+      wrappedDek: Buffer,
+      kekRef: string,
+      previous: Pick<WrappedDekRow, 'wrappedDek' | 'kekRef'>,
+    ): Promise<boolean> {
+      const res = await db.secret.updateMany({
+        where: { id, kekRef: previous.kekRef, wrappedDek: toBytes(previous.wrappedDek) },
+        data: { wrappedDek: toBytes(wrappedDek), kekRef },
+      });
+      return res.count === 1;
     },
   };
 };
@@ -191,6 +212,8 @@ export const createSecretRepository = (
 
 /** The part of `SecretVault` the key store needs; a `SecretVault` is assignable to it. */
 export type SecretCodec = {
+  /** Writes only when the key does not exist yet; null when it does. */
+  create(key: SecretKey & { plaintext: Buffer | string }): Promise<SecretMetadata | null>;
   put(key: SecretKey & { plaintext: Buffer | string }): Promise<SecretMetadata>;
   reveal(key: SecretKey): Promise<Buffer>;
   delete(key: SecretKey): Promise<boolean>;
@@ -260,10 +283,12 @@ export const createKeyStore = (
       if (await db.signingKey.findUnique({ where: { kid: meta.kid }, select: { id: true } })) {
         throw new ConflictError('signing key already exists', { kid: meta.kid });
       }
-      const secret = await vault.put({
+      // Create-only: of two writers of one `kid`, the second must neither overwrite nor later delete the first's key.
+      const secret = await vault.create({
         ...signingSecretKey(meta.kid),
         plaintext: JSON.stringify(privateJwk),
       });
+      if (!secret) throw new ConflictError('signing key already exists', { kid: meta.kid });
       try {
         await mutate(ctx, async (tx, unit) => {
           await tx.signingKey.create({

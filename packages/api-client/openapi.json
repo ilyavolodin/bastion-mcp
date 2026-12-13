@@ -3345,8 +3345,7 @@
               "ipCidrs": {
                 "type": "array",
                 "items": {
-                  "type": "string",
-                  "pattern": "^[0-9a-fA-F:.]+(\\/\\d{1,3})?$"
+                  "type": "string"
                 }
               },
               "args": {
@@ -12510,8 +12509,7 @@
                                 ]
                               },
                               "url": {
-                                "type": "string",
-                                "minLength": 1
+                                "type": "string"
                               },
                               "variables": {
                                 "type": "object",
@@ -14404,8 +14402,7 @@
                                 ]
                               },
                               "url": {
-                                "type": "string",
-                                "minLength": 1
+                                "type": "string"
                               },
                               "variables": {
                                 "type": "object",
@@ -18254,8 +18251,7 @@
                             ]
                           },
                           "url": {
-                            "type": "string",
-                            "minLength": 1
+                            "type": "string"
                           },
                           "variables": {
                             "type": "object",
@@ -27026,8 +27022,7 @@
                       "ipCidrs": {
                         "type": "array",
                         "items": {
-                          "type": "string",
-                          "pattern": "^[0-9a-fA-F:.]+(\\/\\d{1,3})?$"
+                          "type": "string"
                         }
                       },
                       "args": {
@@ -27426,8 +27421,7 @@
                       "ipCidrs": {
                         "type": "array",
                         "items": {
-                          "type": "string",
-                          "pattern": "^[0-9a-fA-F:.]+(\\/\\d{1,3})?$"
+                          "type": "string"
                         }
                       },
                       "args": {

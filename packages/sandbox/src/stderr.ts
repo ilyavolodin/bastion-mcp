@@ -96,7 +96,13 @@ export class StderrPipeline {
     const ts = (this.options.clock ?? systemClock).now();
     for (const entry of lines) {
       this.tail.push(entry);
-      void this.options.sink?.write({ instanceId: this.options.instanceId, line: entry, ts });
+      // A sink that fails to store a line must not take the worker down.
+      const written = this.options.sink?.write({
+        instanceId: this.options.instanceId,
+        line: entry,
+        ts,
+      });
+      void written?.catch(() => undefined);
       this.options.logger?.({
         name: 'bastion.sandbox.stderr',
         body: entry,

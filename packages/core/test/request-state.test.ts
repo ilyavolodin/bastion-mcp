@@ -24,19 +24,19 @@ const binding = {
 
 describe('6.5 wrapped request state', () => {
   it('wraps with the bst1. prefix and unwraps to the upstream state', () => {
-    const state = wrapRequestState(ring, binding, { upstreamState: 'up', now });
+    const state = wrapRequestState(ring, binding, { upstreamState: 'up', nowSeconds: now });
     expect(state.startsWith(REQUEST_STATE_PREFIX)).toBe(true);
-    const out = unwrapRequestState(ring, state, binding, { now: now + 5 });
+    const out = unwrapRequestState(ring, state, binding, { nowSeconds: now + 5 });
     expect(out.upstreamState).toBe('up');
   });
 
   it('expires 10 minutes after issue', () => {
-    const state = wrapRequestState(ring, binding, { now });
+    const state = wrapRequestState(ring, binding, { nowSeconds: now });
     expect(REQUEST_STATE_TTL_SECONDS).toBe(600);
-    expect(() => unwrapRequestState(ring, state, binding, { now: now + 601 })).toThrow(
+    expect(() => unwrapRequestState(ring, state, binding, { nowSeconds: now + 601 })).toThrow(
       /invalid requestState/,
     );
-    expect(() => unwrapRequestState(ring, state, binding, { now: now + 599 })).not.toThrow();
+    expect(() => unwrapRequestState(ring, state, binding, { nowSeconds: now + 599 })).not.toThrow();
   });
 
   it.each([
@@ -47,43 +47,48 @@ describe('6.5 wrapped request state', () => {
     ['name digest', { name: 'other__tool' }],
     ['argument digest', { args: { repo: 'api', n: 1 } }],
   ])('rejects a retry whose %s differs', (_label, change) => {
-    const state = wrapRequestState(ring, binding, { now });
-    expect(() => unwrapRequestState(ring, state, { ...binding, ...change }, { now })).toThrow(
-      RequestStateError,
-    );
+    const state = wrapRequestState(ring, binding, { nowSeconds: now });
+    expect(() =>
+      unwrapRequestState(ring, state, { ...binding, ...change }, { nowSeconds: now }),
+    ).toThrow(RequestStateError);
   });
 
   it('argument digest ignores key order (JCS)', () => {
-    const state = wrapRequestState(ring, binding, { now });
+    const state = wrapRequestState(ring, binding, { nowSeconds: now });
     expect(() =>
-      unwrapRequestState(ring, state, { ...binding, args: { n: 1, repo: 'web' } }, { now }),
+      unwrapRequestState(
+        ring,
+        state,
+        { ...binding, args: { n: 1, repo: 'web' } },
+        { nowSeconds: now },
+      ),
     ).not.toThrow();
   });
 
   it('rejects states without the bst1. prefix', () => {
-    expect(() => unwrapRequestState(ring, 'raw-upstream-state', binding, { now })).toThrow(
-      RequestStateError,
-    );
+    expect(() =>
+      unwrapRequestState(ring, 'raw-upstream-state', binding, { nowSeconds: now }),
+    ).toThrow(RequestStateError);
   });
 
   it('carries continuation and owner worker for legacy upstreams', () => {
     const state = wrapRequestState(ring, binding, {
-      now,
+      nowSeconds: now,
       continuationId: 'c1',
       ownerWorkerId: 'w1',
     });
-    const out = unwrapRequestState(ring, state, binding, { now });
+    const out = unwrapRequestState(ring, state, binding, { nowSeconds: now });
     expect(out).toMatchObject({ continuationId: 'c1', ownerWorkerId: 'w1' });
   });
 
   it('property: tampering with any character fails closed', () => {
-    const state = wrapRequestState(ring, binding, { now });
+    const state = wrapRequestState(ring, binding, { nowSeconds: now });
     fc.assert(
       fc.property(fc.integer({ min: REQUEST_STATE_PREFIX.length, max: state.length - 1 }), (i) => {
         const ch = state[i] === 'A' ? 'B' : 'A';
         const bad = state.slice(0, i) + ch + state.slice(i + 1);
         try {
-          unwrapRequestState(ring, bad, binding, { now });
+          unwrapRequestState(ring, bad, binding, { nowSeconds: now });
           return false;
         } catch (e) {
           return e instanceof RequestStateError;

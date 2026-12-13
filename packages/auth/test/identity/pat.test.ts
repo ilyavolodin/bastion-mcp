@@ -113,3 +113,13 @@ describe('9.3 personal access tokens', () => {
     expect(revocations.events.some((e) => e.kind === 'principal')).toBe(true);
   });
 });
+
+describe('MED-23 a token created right after a revocation', () => {
+  it('starts after the watermark instead of being born revoked', async () => {
+    const { service, revocations, clock } = setup();
+    const second = Math.floor(clock.now() / 1000);
+    await revocations.setWatermark('u', second);
+    const { record } = await service.create(base);
+    expect(Math.floor(record.createdAt.getTime() / 1000)).toBeGreaterThan(second);
+  });
+});

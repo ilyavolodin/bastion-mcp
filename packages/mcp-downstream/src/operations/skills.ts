@@ -33,6 +33,7 @@ const forwardToInstallation = async (
       params,
       ctx: upstreamContextOf(ctx, principal, installation.id, { downstreamName: method }),
     });
+    record.noteUpstream(outcome);
     if (outcome.kind === 'task') return { kind: 'task', task: outcome.task as JsonObject };
     if (outcome.kind === 'input_required') {
       record.outcome = 'input_required';

@@ -14,6 +14,8 @@ export type TlsMaterial = {
 export const AGENT_CONNECTIONS = POOL_SIZES.agentConnections;
 export const AGENT_CONNECT_TIMEOUT_MS = UPSTREAM_TIMEOUTS_MS.agentConnect;
 
+const MAX_AGENTS = 1_000;
+
 const digest = (tls: TlsMaterial): string =>
   createHash('sha256')
     .update(`${tls.ca ?? ''}\0${tls.cert ?? ''}\0${tls.key ?? ''}`)
@@ -37,6 +39,12 @@ export class RemoteAgentRegistry {
         this.agents.delete(otherKey);
         void agent.close().catch(() => undefined);
       }
+    }
+    // Bounded: the oldest installation's agent makes room.
+    if (this.agents.size >= MAX_AGENTS) {
+      const [oldestKey, oldest] = this.agents.entries().next().value ?? [];
+      if (oldestKey !== undefined) this.agents.delete(oldestKey);
+      void oldest?.close().catch(() => undefined);
     }
     const agent = new Agent({
       connections: AGENT_CONNECTIONS,

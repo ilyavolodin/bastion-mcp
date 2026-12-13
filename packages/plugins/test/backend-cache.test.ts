@@ -41,6 +41,8 @@ describe.skipIf(!hasGit)('25.5 http-backend and git cache', () => {
     expect(await ok.text()).toContain(record.gitCommit);
     const denied = await runHttpBackend({ ...request, query: 'service=git-receive-pack' });
     expect(denied.status).toBe(403);
+    // Reading to the end waits for git to exit; a running git keeps the directory busy on Windows.
+    await denied.text();
   });
 
   it('25.5 the cache builds each release once, dedupes concurrent calls and marks it complete', async () => {
@@ -54,7 +56,9 @@ describe.skipIf(!hasGit)('25.5 http-backend and git cache', () => {
     expect(await readdir(a.root)).toContain('.complete');
     const again = await world.repositories.ensure(world.marketplace, record.seq);
     expect(again.root).toBe(a.root);
-    expect(await readdir(join(world.cacheDir, world.marketplace.slug))).toEqual(['r1']);
+    expect(
+      await readdir(join(world.cacheDir, `${world.marketplace.slug}-${world.marketplace.id}`)),
+    ).toEqual(['r1']);
   });
 
   it('25.5 the cache refuses an unknown release', async () => {

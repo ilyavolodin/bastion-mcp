@@ -122,10 +122,10 @@ const applyMeta = (
     } else delete out[key];
   }
   for (const [key, value] of Object.entries(override.set ?? {})) {
-    if (PROTECTED_META_KEYS.includes(key)) {
+    if (key.startsWith(PROTECTED_META_PREFIX) || PROTECTED_META_KEYS.includes(key)) {
       issues.push({
         code: 'meta_set_forbidden',
-        message: `_meta key "${key}" (MCP Apps) passes through unchanged and cannot be set`,
+        message: `_meta key "${key}" passes through unchanged and cannot be set: keys under ${PROTECTED_META_PREFIX} and MCP Apps "ui"`,
         path: `/meta/set/${key}`,
       });
     } else out[key] = value;

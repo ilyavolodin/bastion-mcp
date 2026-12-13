@@ -80,27 +80,43 @@ export const syncPluginSource = async (
           },
         });
         const draftFiles = fromBase64(draft.files ?? []);
+        // Entry, version, files and checkpoint commit together: a failure leaves nothing that would read as done.
+        const addVersion = async (
+          repos: typeof infra.repos,
+          entryId: string,
+          versionId?: string,
+        ): Promise<void> => {
+          const id =
+            versionId ??
+            (
+              await repos.catalogVersions.create({
+                entryId,
+                label: tree.commit.slice(0, 12),
+                serverSpec: {},
+                installForm: { variables: [], secrets: [] },
+                createdBy: admin.id,
+              })
+            ).id;
+          await saveVersionFiles({ blobs: repos.blobs, files: repos.catalogFiles }, id, draftFiles);
+        };
         if (!existing) {
-          const entry = await infra.repos.catalogEntries.create({
-            slug: await freeSlug(infra, slugOf(draft.name)),
-            kind: draft.kind,
-            displayName: draft.name,
-            description: draft.description ?? '',
-            source: { kind: 'plugin_source', pluginSourceId: source.id, dir, commit: tree.commit },
-            createdBy: admin.id,
+          const slug = await freeSlug(infra, slugOf(draft.name));
+          await infra.transaction(async ({ repos }) => {
+            const entry = await repos.catalogEntries.create({
+              slug,
+              kind: draft.kind,
+              displayName: draft.name,
+              description: draft.description ?? '',
+              source: {
+                kind: 'plugin_source',
+                pluginSourceId: source.id,
+                dir,
+                commit: tree.commit,
+              },
+              createdBy: admin.id,
+            });
+            await addVersion(repos, entry.id);
           });
-          const version = await infra.repos.catalogVersions.create({
-            entryId: entry.id,
-            label: tree.commit.slice(0, 12),
-            serverSpec: {},
-            installForm: { variables: [], secrets: [] },
-            createdBy: admin.id,
-          });
-          await saveVersionFiles(
-            { blobs: infra.repos.blobs, files: infra.repos.catalogFiles },
-            version.id,
-            draftFiles,
-          );
           result.imported += 1;
           continue;
         }
@@ -113,28 +129,21 @@ export const syncPluginSource = async (
               newest.id,
             )
           : undefined;
-        const plan = planSourceSync({
-          lastCommit: last,
-          previous,
-          commit: tree.commit,
-          files: draftFiles,
-        });
-        if (plan.action === 'none') continue;
-        const version = await infra.repos.catalogVersions.create({
-          entryId: existing.id,
-          label: tree.commit.slice(0, 12),
-          serverSpec: {},
-          installForm: { variables: [], secrets: [] },
-          createdBy: admin.id,
-        });
-        await saveVersionFiles(
-          { blobs: infra.repos.blobs, files: infra.repos.catalogFiles },
-          version.id,
-          draftFiles,
-        );
-        await prisma.catalogEntry.update({
-          where: { id: existing.id },
-          data: { source: { ...(existing.source as object), commit: tree.commit } },
+        // An entry or draft without files is what an interrupted import left behind: finish it.
+        const unfinished = !newest || (newest.status === 'draft' && previous?.length === 0);
+        if (
+          !unfinished &&
+          planSourceSync({ lastCommit: last, previous, commit: tree.commit, files: draftFiles })
+            .action === 'none'
+        ) {
+          continue;
+        }
+        await infra.transaction(async ({ repos, tx }) => {
+          await addVersion(repos, existing.id, unfinished ? newest?.id : undefined);
+          await tx.catalogEntry.update({
+            where: { id: existing.id },
+            data: { source: { ...(existing.source as object), commit: tree.commit } },
+          });
         });
         result.updated += 1;
       } catch (error) {
@@ -142,7 +151,8 @@ export const syncPluginSource = async (
       }
     }
     await infra.repos.pluginSources.recordSync(source.id, {
-      lastCommit: tree.commit,
+      // With item errors the source is not caught up: the commit is only recorded once every item made it.
+      lastCommit: result.errors.length === 0 ? tree.commit : source.lastCommit,
       lastSync: {
         at: new Date(infra.clock.now()).toISOString(),
         ...result,

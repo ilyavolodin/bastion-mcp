@@ -13,12 +13,14 @@ import {
   type AuditContext,
   afterKey,
   assertIfMatch,
+  assertSwapped,
   etagOf,
   idCursorOf,
   jsonObjectSchema,
   mutate,
   nextUpdatedAt,
   type Paged,
+  PreconditionFailedError,
   type PrismaLike,
   paginate,
   type RepoContext,
@@ -51,12 +53,13 @@ export const createOrgSettingsRepository = (
   const ctx = toContext(arg, options);
   const { db } = ctx;
 
-  const readAll = async (): Promise<OrgSettings> => {
-    const rows = await db.orgSetting.findMany();
+  const resolve = (rows: readonly { key: string; value: unknown }[]): OrgSettings => {
     const stored: Partial<Record<OrgSettingKey, unknown>> = {};
     for (const row of rows) if (isOrgSettingKey(row.key)) stored[row.key] = row.value;
     return resolveOrgSettings(stored);
   };
+
+  const readAll = async (): Promise<OrgSettings> => resolve(await db.orgSetting.findMany());
 
   return {
     /** Every setting, defaults merged under stored keys. */
@@ -69,10 +72,11 @@ export const createOrgSettingsRepository = (
     async getWithEtag<K extends OrgSettingKey>(
       key: K,
     ): Promise<{ value: OrgSettings[K]; etag: string | null }> {
-      const row = await db.orgSetting.findUnique({ where: { key } });
-      const value = (await readAll())[key];
+      // One read: a write between two would pair the old ETag with the new value.
+      const rows = await db.orgSetting.findMany();
+      const row = rows.find((r) => r.key === key);
       return {
-        value,
+        value: resolve(rows)[key],
         etag: row ? etagOf({ createdAt: row.updatedAt, updatedAt: row.updatedAt }) : null,
       };
     },
@@ -93,26 +97,32 @@ export const createOrgSettingsRepository = (
       }
       return mutate(ctx, async (tx, unit) => {
         const existing = await tx.orgSetting.findUnique({ where: { key } });
-        if (opts.ifMatch !== undefined && existing) {
-          assertIfMatch(
-            { createdAt: existing.updatedAt, updatedAt: existing.updatedAt },
-            opts.ifMatch,
-          );
+        const version = existing && {
+          createdAt: existing.updatedAt,
+          updatedAt: existing.updatedAt,
+        };
+        if (opts.ifMatch !== undefined) {
+          // A named version can only match a stored one; `*` also covers a setting still at its default.
+          if (version) assertIfMatch(version, opts.ifMatch);
+          else if (opts.ifMatch.trim() !== '*') throw new PreconditionFailedError();
         }
         const before = existing ? existing.value : ORG_SETTING_DEFAULTS[key];
-        const now = existing
-          ? nextUpdatedAt({ createdAt: existing.updatedAt, updatedAt: existing.updatedAt })
-          : new Date();
-        await tx.orgSetting.upsert({
-          where: { key },
-          create: {
-            key,
-            value: toJson(parsed.data),
-            updatedAt: now,
-            updatedBy: opts.updatedBy ?? null,
-          },
-          update: { value: toJson(parsed.data), updatedAt: now, updatedBy: opts.updatedBy ?? null },
-        });
+        const now = version ? nextUpdatedAt(version) : new Date();
+        const data = {
+          value: toJson(parsed.data),
+          updatedAt: now,
+          updatedBy: opts.updatedBy ?? null,
+        };
+        if (opts.ifMatch === undefined || opts.ifMatch.trim() === '*') {
+          await tx.orgSetting.upsert({ where: { key }, create: { key, ...data }, update: data });
+        } else {
+          assertSwapped(
+            await tx.orgSetting.updateMany({
+              where: { key, updatedAt: existing?.updatedAt as Date },
+              data,
+            }),
+          );
+        }
         unit.bump('org');
         unit.audit(opts.audit, {
           action: 'settings.update',

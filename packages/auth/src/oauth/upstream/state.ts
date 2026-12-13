@@ -31,6 +31,7 @@ const statePayload = z.object({
   s: z.string(),
   /** scopes requested */
   c: z.array(z.string()),
+  r: z.string().optional(),
   exp: z.number(),
 });
 
@@ -42,6 +43,8 @@ export type UpstreamState = {
   codeVerifier: string;
   issuer: string;
   scopes: string[];
+  /** Where the browser should land afterwards; the callback still checks it is a path on this site. */
+  returnTo?: string | undefined;
   /** epoch seconds */
   exp: number;
 };
@@ -62,6 +65,7 @@ export const sealUpstreamState = (
       p: state.codeVerifier,
       s: state.issuer,
       c: state.scopes,
+      ...(state.returnTo === undefined ? {} : { r: state.returnTo }),
       exp: Math.floor(clock.now() / 1000) + UPSTREAM_STATE_TTL_S,
     },
     ring,
@@ -89,9 +93,8 @@ export const openUpstreamState = async (
     throw new UpstreamStateError('state was issued to another user', 'wrong_principal');
   }
   const key = `ups:${parsed.n}`;
-  const uses = await input.redis.incr(key);
-  if (uses === 1) await input.redis.expire(key, UPSTREAM_STATE_TTL_S * 2);
-  if (uses > 1) throw new UpstreamStateError('state already used', 'replayed');
+  const unused = await input.redis.setIfAbsent(key, '1', UPSTREAM_STATE_TTL_S * 2);
+  if (!unused) throw new UpstreamStateError('state already used', 'replayed');
   return {
     principalId: parsed.u,
     principalType: parsed.t,
@@ -100,6 +103,7 @@ export const openUpstreamState = async (
     codeVerifier: parsed.p,
     issuer: parsed.s,
     scopes: parsed.c,
+    returnTo: parsed.r,
     exp: parsed.exp,
   };
 };

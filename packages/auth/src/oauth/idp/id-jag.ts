@@ -2,6 +2,7 @@ import {
   createLocalJWKSet,
   decodeJwt,
   decodeProtectedHeader,
+  errors,
   type JSONWebKeySet,
   jwtVerify,
 } from 'jose';
@@ -27,6 +28,9 @@ const idJagClaims = z.object({
   jti: z.string().min(1),
   exp: z.number(),
 });
+
+/** How often an unknown key id may force a refetch; anyone can put one in a forged assertion. */
+const JWKS_REFETCH_COOLDOWN_MS = 30_000;
 
 const ALLOWED_TYP = new Set(['oauth-id-jag+jwt', 'jwt']);
 
@@ -58,7 +62,6 @@ export type IdJagVerifierDeps = {
     claims: { sub: string; [claim: string]: unknown },
   ) => Promise<{ userId: string } | null>;
   jti?: JtiGuard;
-  allowInsecureHttp?: boolean;
 };
 
 /**
@@ -68,16 +71,25 @@ export type IdJagVerifierDeps = {
 export const createIdJagVerifier = (deps: IdJagVerifierDeps): IdJagVerifier => {
   const clock = deps.clock ?? systemClock;
   const jtiGuard = deps.jti ?? new MemoryJtiGuard(clock);
-  const jwksCache = new Map<string, { at: number; jwks: JSONWebKeySet }>();
+  const jwksCache = new Map<
+    string,
+    { at: number; jwks: JSONWebKeySet; refetchedAt?: number | undefined }
+  >();
 
   const loadJwks = async (connection: IdpConnection, force: boolean): Promise<JSONWebKeySet> => {
     const cached = jwksCache.get(connection.id);
     if (!force && cached && clock.now() - cached.at < JWKS_TTL_MS) return cached.jwks;
     const doc = await discoveryDocument(connection.discoveryUrl, deps.fetch);
+    if (doc.issuer !== connection.issuer)
+      throw new IdJagError('IdP discovery names another issuer');
     const response = await deps.fetch(doc.jwks_uri, { headers: { accept: 'application/json' } });
     if (response.status !== 200) throw new IdJagError('IdP JWKS is not reachable');
     const jwks = (await response.json()) as JSONWebKeySet;
-    jwksCache.set(connection.id, { at: clock.now(), jwks });
+    jwksCache.set(connection.id, {
+      at: clock.now(),
+      jwks,
+      refetchedAt: force ? clock.now() : cached?.refetchedAt,
+    });
     return jwks;
   };
 
@@ -104,20 +116,26 @@ export const createIdJagVerifier = (deps: IdJagVerifierDeps): IdJagVerifier => {
         currentDate: new Date(clock.now()),
       };
       let payload: Awaited<ReturnType<typeof jwtVerify>>['payload'];
+      const verifyWith = async (jwks: JSONWebKeySet) =>
+        (await jwtVerify(assertion, createLocalJWKSet(jwks), options)).payload;
       try {
         try {
-          ({ payload } = await jwtVerify(
-            assertion,
-            createLocalJWKSet(await loadJwks(connection, false)),
-            options,
-          ));
-        } catch {
-          // Key rotation: refetch the JWKS once.
-          ({ payload } = await jwtVerify(
-            assertion,
-            createLocalJWKSet(await loadJwks(connection, true)),
-            options,
-          ));
+          payload = await verifyWith(await loadJwks(connection, false));
+        } catch (error) {
+          // Only a key failure can mean rotation (an IdP may reuse the key id): refetch, at most once per cooldown.
+          const keyFailed =
+            error instanceof errors.JWKSNoMatchingKey ||
+            error instanceof errors.JWSSignatureVerificationFailed;
+          const cached = jwksCache.get(connection.id);
+          if (
+            !keyFailed ||
+            (cached?.refetchedAt !== undefined &&
+              clock.now() - cached.refetchedAt < JWKS_REFETCH_COOLDOWN_MS)
+          ) {
+            throw error;
+          }
+          if (cached) cached.refetchedAt = clock.now();
+          payload = await verifyWith(await loadJwks(connection, true));
         }
       } catch {
         throw new IdJagError('assertion signature or claims are invalid');

@@ -58,7 +58,8 @@ export type EnsureArgs = {
 };
 
 export type EnsureResult =
-  | { kind: 'local'; live: LiveInstance }
+  /** `cold`: this call had to wait for the server to be started. */
+  | { kind: 'local'; live: LiveInstance; cold?: boolean }
   | { kind: 'forward'; workerId: string; address: string };
 
 export type InstanceManagerDeps = {

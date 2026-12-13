@@ -172,6 +172,15 @@ export const addedSchema = z
     resourceTemplates: z.record(z.string(), addedResourceTemplateSchema).optional(),
   })
   .superRefine((added, ctx) => {
+    for (const section of ['prompts', 'resources', 'resourceTemplates'] as const) {
+      if (Object.keys(added[section] ?? {}).length > ADDED_LIMITS.items) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [section],
+          message: `at most ${ADDED_LIMITS.items} items`,
+        });
+      }
+    }
     for (const key of Object.keys(added.prompts ?? {})) {
       if (!NAME_PATTERN.test(key)) {
         ctx.addIssue({

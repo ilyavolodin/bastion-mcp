@@ -224,10 +224,10 @@ export const resolveResourceUriWithSeen = async (
   uri: string,
   seen: { store: SeenUriStore; principalId: string; endpointId: string },
 ): Promise<ResolvedUri> => {
-  const sync = resolveResourceUri(index, uri);
-  if (sync.ok) return sync;
+  // Exact and locally seen URIs need no lookup; a URI seen by any worker still comes before templates.
+  if (index.exact.has(uri) || index.seen.has(uri)) return resolveResourceUri(index, uri);
   const installationId = await seen.store.lookup(seen.principalId, seen.endpointId, uri);
   return installationId === null
-    ? { ok: false }
+    ? resolveResourceUri(index, uri)
     : { ok: true, target: { installationId, upstreamUri: uri } };
 };

@@ -258,6 +258,25 @@ describe('6.4 upstream connectors against real fake upstream servers', () => {
     }
   });
 
+  it('MED-39 sends a log message of a legacy upstream to the call that is running', async () => {
+    const session = await connect(legacy.url);
+    const inner = session as unknown as {
+      scopes: Set<{ done: boolean; emit: (n: unknown) => void }>;
+      client: { transport: { onmessage: (message: unknown) => void } };
+    };
+    const seen: unknown[] = [];
+    const scope = { done: false, emit: (n: unknown) => void seen.push(n) };
+    inner.scopes.add(scope);
+    inner.client.transport.onmessage({
+      jsonrpc: '2.0',
+      method: 'notifications/message',
+      params: { level: 'info', data: 'hi' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    inner.scopes.delete(scope);
+    expect(seen).toMatchObject([{ method: 'notifications/message' }]);
+  });
+
   it('6.4 a legacy upstream is detected, keeps a session id and uses the legacy handshake', async () => {
     let verdictKind: string | undefined;
     const session = await connect(legacy.url, { onVerdict: (v) => (verdictKind = v.kind) });

@@ -366,9 +366,11 @@ describe.skipIf(!dbEnabled())('16.2 token, OAuth, IdP and secret stores', () => 
       const w = write('api-key');
       const meta = await repo.put(w);
       expect(meta).toMatchObject({ id: w.id, name: 'api-key', version: 1 });
-      expect(Object.keys(meta)).not.toContain('ciphertext');
+      expect(Object.keys(meta ?? {})).not.toContain('ciphertext');
       const replaced = await repo.put({ ...write('api-key'), version: 2 });
-      expect(replaced.id).toBe(w.id);
+      expect(replaced?.id).toBe(w.id);
+      // A write that skips a version lost a race: it is refused, not applied.
+      expect(await repo.put({ ...write('api-key'), version: 2 })).toBeNull();
       const got = await repo.get({ scope: 'org', ownerId: null, name: 'api-key' });
       expect(got?.version).toBe(2);
       expect(got?.ciphertext.length).toBe(16);
@@ -406,7 +408,20 @@ describe.skipIf(!dbEnabled())('16.2 token, OAuth, IdP and secret stores', () => 
       const next = await repo.listWrappedDeksNotUnder('new', 2, first[1]?.id);
       expect(next.length).toBeGreaterThanOrEqual(1);
       const before = await repo.getById(ids[0] ?? '');
-      await repo.updateWrappedDek(ids[0] ?? '', Buffer.from('wrapped'), 'new');
+      expect(
+        await repo.updateWrappedDek(ids[0] ?? '', Buffer.from('wrapped'), 'new', {
+          wrappedDek: Buffer.from('not what the row holds'),
+          kekRef: 'old',
+        }),
+      ).toBe(false);
+      expect(
+        await repo.updateWrappedDek(
+          ids[0] ?? '',
+          Buffer.from('wrapped'),
+          'new',
+          before as NonNullable<typeof before>,
+        ),
+      ).toBe(true);
       const after = await repo.getById(ids[0] ?? '');
       expect(after?.kekRef).toBe('new');
       expect(after?.wrappedDek.toString()).toBe('wrapped');
@@ -417,16 +432,20 @@ describe.skipIf(!dbEnabled())('16.2 token, OAuth, IdP and secret stores', () => 
     /** A plaintext stand-in for `SecretVault` over the real repository. */
     const fakeVault = (): SecretCodec => {
       const repo = createSecretRepository(h.db.prisma);
+      const put: SecretCodec['put'] = async (key) => {
+        const existing = await repo.get(key);
+        const written = await repo.put({
+          ...write(key.name, { scope: key.scope, ownerId: key.ownerId }),
+          id: existing?.id ?? newId(),
+          ciphertext: Buffer.from(key.plaintext),
+          version: (existing?.version ?? 0) + 1,
+        });
+        if (!written) throw new Error('conflict');
+        return written;
+      };
       return {
-        async put(key) {
-          const existing = await repo.get(key);
-          return repo.put({
-            ...write(key.name, { scope: key.scope, ownerId: key.ownerId }),
-            id: existing?.id ?? newId(),
-            ciphertext: Buffer.from(key.plaintext),
-            version: (existing?.version ?? 0) + 1,
-          });
-        },
+        put,
+        create: async (key) => ((await repo.get(key)) ? null : put(key)),
         async reveal(key: SecretKey) {
           const rec = await repo.get(key);
           if (!rec) throw new Error('missing');

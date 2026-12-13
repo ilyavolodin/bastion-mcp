@@ -820,6 +820,7 @@ model MarketplaceRelease {
   claudeManifestSha256 Bytes       @map("claude_manifest_sha256")
   agentsManifestSha256 Bytes       @map("agents_manifest_sha256")
   archives             Json
+  buildInputs          Json?       @map("build_inputs")
   createdBy            String?     @map("created_by") @db.Uuid
   createdAt            DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
   marketplace          Marketplace @relation("MarketplaceReleases_MarketplaceId", fields: [marketplaceId], references: [id], onDelete: Cascade)

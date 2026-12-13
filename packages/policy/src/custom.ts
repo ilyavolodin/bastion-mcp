@@ -77,10 +77,13 @@ export const validateCustomPolicy = (
   if (errors.length > 0 || !parsedTests.success) return { ok: false, errors, tests: [] };
 
   const baseData = policyDataSchema.parse(base);
-  const engine = PolicyEngine.create({
-    ...baseData,
-    customPolicies: [...baseData.customPolicies, { id: CUSTOM_CANDIDATE_ID, cedar: cedarText }],
-  });
+  const engine = PolicyEngine.create(
+    {
+      ...baseData,
+      customPolicies: [...baseData.customPolicies, { id: CUSTOM_CANDIDATE_ID, cedar: cedarText }],
+    },
+    { scratch: true },
+  );
   const results = parsedTests.data.map((test): CustomPolicyTestResult => {
     try {
       const outcome = simulate(engine, test.request, now);

@@ -40,6 +40,12 @@ export class CallRecord {
     this.startedAt = startedAt;
   }
 
+  /** How the upstream answered: its protocol era, and whether its server had to be started. */
+  noteUpstream(outcome: { eraUp?: string | undefined; coldStart?: boolean | undefined }): void {
+    if (outcome.eraUp !== undefined) this.eraUp = outcome.eraUp;
+    if (outcome.coldStart) this.coldStart = true;
+  }
+
   /** Classifies a failure into the call-log outcome vocabulary (15.5). */
   fail(error: unknown): void {
     if (error instanceof BastionError) {

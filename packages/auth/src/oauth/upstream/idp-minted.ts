@@ -38,6 +38,8 @@ export type IdpMintedDeps = {
 
 export type MintTarget = { id: string; upstreamUrl: string };
 
+const MAX_CACHED_TOKENS = 10_000;
+
 /**
  * IdP-minted upstream tokens (9.7): `enterpriseManaged` (RFC 8693 to an ID-JAG, then the RFC 7523
  * jwt-bearer grant at the upstream AS) and `tokenExchange` (`rfc8693` and `entra-obo`).
@@ -49,6 +51,25 @@ export class IdpMintedTokens {
 
   constructor(private readonly deps: IdpMintedDeps) {
     this.clock = deps.clock ?? systemClock;
+  }
+
+  private remember(key: string, minted: MintedToken): void {
+    if (this.cache.size >= MAX_CACHED_TOKENS) {
+      for (const [old, token] of this.cache) {
+        if (token.expiresAt <= this.clock.now()) this.cache.delete(old);
+      }
+      // Still full: the oldest entry goes (insertion order).
+      const oldest = this.cache.keys().next().value;
+      if (this.cache.size >= MAX_CACHED_TOKENS && oldest !== undefined) this.cache.delete(oldest);
+    }
+    this.cache.set(key, minted);
+  }
+
+  /** Drops what was minted for a person, e.g. once they are deactivated. */
+  forget(principalId: string): void {
+    for (const key of this.cache.keys()) {
+      if (key.split('|')[1] === principalId) this.cache.delete(key);
+    }
   }
 
   private needsAuth(target: MintTarget, message: string): UpstreamAuthRequiredError {
@@ -126,7 +147,7 @@ export class IdpMintedTokens {
       spec.mode === 'enterpriseManaged'
         ? await this.mintEnterpriseManaged(principal, target, spec)
         : await this.mintExchange(principal, target, spec);
-    this.cache.set(key, minted);
+    this.remember(key, minted);
     return minted;
   }
 

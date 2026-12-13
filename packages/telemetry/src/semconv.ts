@@ -2,6 +2,8 @@
  * MCP semantic-convention helpers (15.2): span names and attribute maps as pure functions.
  */
 
+import { buildPreview } from './call-log';
+
 export type SpanAttributeValue = string | number | boolean;
 export type SpanAttributes = Record<string, SpanAttributeValue>;
 
@@ -131,6 +133,11 @@ const toJson = (value: unknown): string | undefined => {
   }
 };
 
+/** Captured arguments and results leave the process: scrubbed and size-capped like the call-log previews. */
+const toContent = (value: unknown): string | undefined =>
+  // A value that cannot be serialized (a cycle) is left out rather than shown cut off.
+  toJson(value) === undefined ? undefined : toJson(buildPreview(value));
+
 const buildAttributes = (input: McpSpanInput): SpanAttributes => {
   const out: SpanAttributes = {};
   put(out, ATTR.mcpMethodName, input.method);
@@ -174,8 +181,8 @@ const buildAttributes = (input: McpSpanInput): SpanAttributes => {
   put(out, ATTR.policyDecision, input.policyDecision);
   put(out, ATTR.guardAction, input.guardAction);
   if (input.captureContent === true && input.method === 'tools/call') {
-    put(out, ATTR.genAiToolCallArguments, toJson(input.toolArguments));
-    put(out, ATTR.genAiToolCallResult, toJson(input.toolResult));
+    put(out, ATTR.genAiToolCallArguments, toContent(input.toolArguments));
+    put(out, ATTR.genAiToolCallResult, toContent(input.toolResult));
   }
   return out;
 };

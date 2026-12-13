@@ -100,7 +100,12 @@ const asCandidates = (issuer: URL): string[] => {
 const sameOriginPrefix = (resource: string, mcpUrl: URL): boolean => {
   try {
     const r = new URL(resource);
-    return r.origin === mcpUrl.origin && mcpUrl.pathname.startsWith(r.pathname.replace(/\/$/, ''));
+    const prefix = r.pathname.replace(/\/$/, '');
+    // Whole segments only: `/mcp` covers `/mcp/e`, not `/mcp-admin`.
+    return (
+      r.origin === mcpUrl.origin &&
+      (mcpUrl.pathname === prefix || mcpUrl.pathname.startsWith(`${prefix}/`))
+    );
   } catch {
     return false;
   }

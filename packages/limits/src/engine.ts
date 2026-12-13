@@ -137,7 +137,7 @@ export class EngineLimiter implements Limiter {
           continue;
         }
         charges.push({ ...e, window });
-        const fraction = res.remaining / e.rule.params.points;
+        const fraction = res.remaining / (res.limit ?? e.rule.params.points);
         if (fraction < this.warnBelow && fraction < metaFraction) {
           metaFraction = fraction;
           meta = { [META_KEYS.limits]: { rule: e.rule.id, remaining: res.remaining, resetsAt } };

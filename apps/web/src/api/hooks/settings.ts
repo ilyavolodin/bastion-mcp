@@ -99,11 +99,16 @@ export const useSetMaintenance = () =>
   useApiMutation(
     (enabled: boolean) => api.post('/system/maintenance', { enabled }),
     [MAINTENANCE_KEY],
+    // The screen reports the failure itself.
+    { meta: { silent: true } },
   );
 
 export const useCreateBackup = () =>
-  useApiMutation((passphrase: string) =>
-    api.post('/system/backup', { passphrase }, { timeoutMs: BACKUP_TIMEOUT_MS }),
+  useApiMutation(
+    (passphrase: string) =>
+      api.post('/system/backup', { passphrase }, { timeoutMs: BACKUP_TIMEOUT_MS }),
+    [],
+    { meta: { silent: true } },
   );
 
 /** `dryRun` previews; the real run changes the data, so every cached screen is refetched afterwards. */

@@ -10,6 +10,8 @@ export interface RedisLike {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ttlSeconds?: number): Promise<void>;
   del(key: string): Promise<void>;
+  /** `SET key value EX ttl NX`: false when the key already exists. */
+  setIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean>;
 }
 
 export type FetchFn = typeof fetch;

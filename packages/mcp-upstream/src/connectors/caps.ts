@@ -87,6 +87,8 @@ export class CapTracker {
   wrap(response: Response): Response {
     const declared = Number(response.headers.get('content-length') ?? Number.NaN);
     const isStream = (response.headers.get('content-type') ?? '').includes('text/event-stream');
+    // Without a body there is nothing to cap (and a 204 or 304 cannot be given one).
+    if (!response.body) return response;
     if (!isStream && Number.isFinite(declared) && declared > this.messageBytes) {
       void response.body?.cancel().catch(() => undefined);
       const error = this.fail('message', this.messageBytes);
@@ -97,7 +99,6 @@ export class CapTracker {
         { status: response.status, statusText: response.statusText, headers: response.headers },
       );
     }
-    if (!response.body) return response;
     let total = 0;
     let sse: Pick<SseTrack, 'pending' | 'carry'> = { pending: 0, carry: Buffer.alloc(0) };
     const transform = new TransformStream<Uint8Array, Uint8Array>({

@@ -79,21 +79,29 @@ export type InputRequestMap = Record<string, InputRequestEntry>;
  * The OpOutcome shape of 6.2: an operation completes, needs input, or started a task. `input_required` carries a
  * `requestState` that Bastion has already wrapped (6.5).
  */
-export type UpstreamOutcome =
-  | { kind: 'complete'; result: unknown }
-  | { kind: 'input_required'; inputRequests?: InputRequestMap; requestState: string }
-  | { kind: 'task'; task: unknown };
+/** How the upstream answered, for the call log: its protocol era, and whether its server had to be started. */
+export type UpstreamCallInfo = { eraUp?: string | undefined; coldStart?: boolean | undefined };
+
+export type UpstreamOutcome = UpstreamCallInfo &
+  (
+    | { kind: 'complete'; result: unknown }
+    | { kind: 'input_required'; inputRequests?: InputRequestMap; requestState: string }
+    | { kind: 'task'; task: unknown }
+  );
+
+const callInfo = { eraUp: z.string().optional(), coldStart: z.boolean().optional() };
 
 export const wireOutcomeSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('complete'), result: z.unknown() }),
+  z.object({ ...callInfo, kind: z.literal('complete'), result: z.unknown() }),
   z.object({
+    ...callInfo,
     kind: z.literal('input_required'),
     inputRequests: z
       .record(z.string(), z.object({ method: z.string(), params: z.unknown().optional() }))
       .optional(),
     requestState: z.string(),
   }),
-  z.object({ kind: z.literal('task'), task: z.unknown() }),
+  z.object({ ...callInfo, kind: z.literal('task'), task: z.unknown() }),
 ]);
 
 /** Session level outcome, before Bastion wraps `requestState`. */

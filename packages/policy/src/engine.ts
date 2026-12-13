@@ -13,8 +13,10 @@ import {
   buildContext,
   buildToolCallEntity,
   deriveToolFlags,
+  isTagCut,
   mergeEntities,
   principalSlice,
+  type ReferencedTags,
   resourceSlice,
 } from './entities';
 import { PolicyEvaluationError, PolicyGenerationError } from './errors';
@@ -45,6 +47,8 @@ export type EngineOptions = {
   onDecision?: (event: DecisionEvent) => void;
   /** Compiled policy-set slots kept across all engines in the process (default 1024). */
   maxCachedSets?: number;
+  /** A short-lived engine that must not take compiled-set slots from serving engines. */
+  scratch?: boolean;
 };
 
 // --- resource typing of actions ----------------------------------------------------------------------
@@ -86,7 +90,12 @@ const assertActionResource = (action: PolicyAction, resource: ResourceData): voi
 class SlotCache {
   private readonly slots = new Map<string, string>();
   private nextSlot = 0;
-  constructor(private capacity: number) {}
+  /** Ids of dropped slots: cedar-wasm cannot free a set, so an id is only reclaimed by preparsing over it. */
+  private readonly free: string[] = [];
+  constructor(
+    private capacity: number,
+    private readonly prefix = 'bastion-slot-',
+  ) {}
 
   setCapacity(capacity: number): void {
     this.capacity = Math.max(capacity, 16);
@@ -107,21 +116,25 @@ class SlotCache {
     if (this.slots.size >= this.capacity) {
       const oldest = this.slots.keys().next();
       const oldKey = oldest.value as string;
-      slot = this.slots.get(oldKey) ?? `bastion-slot-${this.nextSlot++}`;
+      slot = this.slots.get(oldKey) ?? `${this.prefix}${this.nextSlot++}`;
       this.slots.delete(oldKey);
     } else {
-      slot = `bastion-slot-${this.nextSlot++}`;
+      slot = this.free.pop() ?? `${this.prefix}${this.nextSlot++}`;
     }
     this.slots.set(key, slot);
     return slot;
   }
 
   drop(key: string): void {
+    const slot = this.slots.get(key);
+    if (slot !== undefined) this.free.push(slot);
     this.slots.delete(key);
   }
 }
 
 const slotCache = new SlotCache(1024);
+/** Throwaway engines (policy validation) compile here, so they never evict a serving engine's sets. */
+const scratchSlots = new SlotCache(64, 'bastion-scratch-slot-');
 let engineCounter = 0;
 
 // --- shards -------------------------------------------------------------------------------------------
@@ -159,15 +172,22 @@ export class PolicyEngine {
   private readonly shards = new Map<string, Shard>();
   private readonly combos = new Map<string, Combo>();
   private readonly onDecision: ((event: DecisionEvent) => void) | undefined;
+  private readonly slots: SlotCache;
+  private readonly referencedTags: ReferencedTags;
 
   private constructor(data: PolicyData, options: EngineOptions) {
     this.orgId = data.orgId;
     this.onDecision = options.onDecision;
+    this.slots = options.scratch ? scratchSlots : slotCache;
     if (options.maxCachedSets !== undefined) slotCache.setCapacity(options.maxCachedSets);
     this.policies = [...generatePolicySet(data), ...PolicyEngine.customEntries(data)];
+    const tags = new Set<string>();
+    let computedTagName = false;
     for (const entry of this.policies) {
       this.texts.set(entry.id, entry.text);
       const analysis = analyzePolicyJson(policyToJson(entry.text));
+      if (analysis.tagNames === null) computedTagName = true;
+      else for (const name of analysis.tagNames) tags.add(name);
       for (const action of analysis.actions ?? [WILDCARD]) {
         const key = shardKey(action, analysis.principal ?? WILDCARD, analysis.resource ?? WILDCARD);
         let shard = this.shards.get(key);
@@ -178,6 +198,7 @@ export class PolicyEngine {
         (analysis.matcher ? shard.matched : shard.plain).push({ entry, analysis });
       }
     }
+    this.referencedTags = computedTagName ? 'all' : tags;
   }
 
   /** Builds an engine from plain data; custom policies are strict-validated and any error fails closed. */
@@ -266,7 +287,7 @@ export class PolicyEngine {
     const cached = this.combos.get(comboKey);
     if (
       cached &&
-      (cached.slot === null || slotCache.get(`${this.id}|${comboKey}`) === cached.slot)
+      (cached.slot === null || this.slots.get(`${this.id}|${comboKey}`) === cached.slot)
     ) {
       return cached;
     }
@@ -283,10 +304,10 @@ export class PolicyEngine {
     const hasPolicies = Object.keys(staticPolicies).length > 0;
     let slot: string | null = null;
     if (hasPolicies) {
-      slot = slotCache.reserve(`${this.id}|${comboKey}`);
+      slot = this.slots.reserve(`${this.id}|${comboKey}`);
       const parsed = cedar.preparsePolicySet(slot, { staticPolicies });
       if (parsed.type !== 'success') {
-        slotCache.drop(`${this.id}|${comboKey}`);
+        this.slots.drop(`${this.id}|${comboKey}`);
         throw new PolicyEvaluationError('Policy set does not parse', {
           errors: formatErrors(parsed.errors),
         });
@@ -343,17 +364,21 @@ export class PolicyEngine {
     const p = principalSlice(principal, this.orgId);
     const r = resourceSlice(resource, this.orgId);
     const withCall = mcp && action === 'callTool' && request.call !== undefined;
-    const callEntity = withCall ? [buildToolCallEntity(request.call)] : [];
     const context: Context = mcp && request.context ? buildContext(request.context, withCall) : {};
     const combo = this.comboFor(action, p.ancestors, r.ancestors, targetOf(resource));
-    const result = this.evaluate(
-      action,
-      p.uid,
-      r.uid,
-      context,
-      mergeEntities([p.entities, r.entities, callEntity]),
-      combo,
-    );
+    const decide = (whole: boolean) => {
+      const callEntity = withCall
+        ? [buildToolCallEntity(request.call, this.referencedTags, { whole })]
+        : [];
+      const entities = mergeEntities([p.entities, r.entities, callEntity]);
+      return this.evaluate(action, p.uid, r.uid, context, entities, combo);
+    };
+    let result = decide(false);
+    // A value cut to the tag cap is also judged whole: padding must not slide a `forbid` match past the cap.
+    if (result.decision === 'allow' && withCall && isTagCut(request.call, this.referencedTags)) {
+      const uncut = decide(true);
+      if (uncut.decision === 'deny') result = uncut;
+    }
     this.onDecision?.({
       action,
       decision: result.decision,

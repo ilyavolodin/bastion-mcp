@@ -18,7 +18,7 @@ export const createPolicyService = (infra: Infra): PolicyService & { ready(): Pr
   };
 
   const build = async (): Promise<void> => {
-    engine = await PolicyEngine.fromDataSource(infra.repos.policyData as never, options);
+    engine = await PolicyEngine.fromDataSource(infra.repos.policyData, options);
   };
 
   const rebuild = (): Promise<void> => {
@@ -48,7 +48,7 @@ export const createPolicyService = (infra: Infra): PolicyService & { ready(): Pr
       if (!engine) await rebuild();
       return engine as PolicyEngine;
     },
-    data: infra.repos.policyData as never,
+    data: infra.repos.policyData,
     rebuild,
     ready: rebuild,
     watch() {

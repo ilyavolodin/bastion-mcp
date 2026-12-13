@@ -32,6 +32,10 @@ const toVariablesPatch = (
   values: Record<string, string>,
 ): Body<'patch', '/installations/{id}'> => ({ variables: values });
 
+/** The first variable whose value is over the limit. */
+export const overlong = (values: Record<string, string>): string | undefined =>
+  Object.entries(values).find(([, v]) => v.length > 4096)?.[0];
+
 function VariablesCard({ installation: i }: { installation: InstallationView }) {
   const patch = usePatchInstallation(i.id);
   const names = Object.keys(i.variables);
@@ -44,8 +48,9 @@ function VariablesCard({ installation: i }: { installation: InstallationView }) 
         className="flex flex-col gap-4"
         noValidate
         onSubmit={form.handleSubmit((values) => {
-          if (Object.values(values).some((v) => v.length > 4096)) {
-            form.setError(names[0] ?? '', { message: 'Keep values under 4096 characters' });
+          const long = overlong(values);
+          if (long !== undefined) {
+            form.setError(long, { message: 'Keep values under 4096 characters' });
             return;
           }
           patch.mutate(toVariablesPatch(values), { onSuccess: () => toast.success('Saved') });

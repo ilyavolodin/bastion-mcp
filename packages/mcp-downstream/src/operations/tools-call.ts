@@ -76,7 +76,8 @@ export const createToolsCall = (deps: OperationDeps): Operation => ({
               resource: {
                 type: 'Tool',
                 installation: installationData(installation),
-                name,
+                // Cedar policies name the upstream item, as at compile time (7.2).
+                name: mapped.upstreamName,
                 annotations: hints,
               },
               call: (args ?? {}) as JsonObject,
@@ -84,7 +85,12 @@ export const createToolsCall = (deps: OperationDeps): Operation => ({
             request: {
               root: { arguments: upstreamArgs },
               segments: extractRequestSegments(upstreamArgs, 'arguments'),
-              rebuild: (guarded) => ({ name: mapped.upstreamName, arguments: guarded.arguments }),
+              rebuild: (guarded) => ({
+                name: mapped.upstreamName,
+                arguments: guarded.arguments,
+                // A task-augmented call stays one upstream (Tasks extension, 6.8).
+                ...(params.task === undefined ? {} : { task: params.task }),
+              }),
               bindArgs: (p) => p.arguments ?? {},
             },
             responseSegments: (result) => extractResultSegments(result),

@@ -215,6 +215,7 @@ export const defineRoute = <S extends RouteSchema>(def: ReadRouteDef<S>): RouteD
   status: def.status ?? 200,
   mutates: false,
   stream: false,
+  bodyLimit: def.bodyLimit,
   handler: def.handler,
 });
 

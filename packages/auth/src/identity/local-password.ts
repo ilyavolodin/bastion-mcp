@@ -1,8 +1,10 @@
 import { hashPassword, verifyPassword } from '@bastion-mcp/secrets';
-import { generatePassword, type LocalUser, MIN_LOCAL_PASSWORD_LENGTH } from './break-glass';
-
-/** Argon2id hashing cost grows with input size; 256 characters is far beyond any passphrase. */
-export const MAX_LOCAL_PASSWORD_LENGTH = 256;
+import {
+  generatePassword,
+  type LocalUser,
+  MAX_LOCAL_PASSWORD_LENGTH,
+  MIN_LOCAL_PASSWORD_LENGTH,
+} from './break-glass';
 
 /** The audit actor and action recorded with a password write (17.1: every mutation is audited). */
 export type PasswordAudit = {

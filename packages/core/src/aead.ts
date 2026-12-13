@@ -20,6 +20,10 @@ export type Keyring = {
 
 type SealOptions = { prefix: string; aad?: string };
 
+/** The authenticated data of a token: its prefix (so it cannot be relabelled as another kind) and the caller's `aad`. */
+const boundAad = (options: SealOptions): Buffer =>
+  Buffer.from(JSON.stringify([options.prefix, options.aad ?? null]));
+
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEY_BYTES = 32;
@@ -33,10 +37,12 @@ const requireKey = (ring: Keyring, kid: string): Buffer => {
 
 export const sealJson = (value: unknown, ring: Keyring, options: SealOptions): string => {
   const key = requireKey(ring, ring.activeKid);
+  const json: string | undefined = JSON.stringify(value);
+  if (json === undefined) throw new AeadError('value is not serializable');
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_BYTES });
-  if (options.aad !== undefined) cipher.setAAD(Buffer.from(options.aad));
-  const body = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
+  cipher.setAAD(boundAad(options));
+  const body = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
   const packed = Buffer.concat([iv, body, cipher.getAuthTag()]);
   return `${options.prefix}${ring.activeKid}.${packed.toString('base64url')}`;
 };
@@ -56,13 +62,21 @@ export const openJson = (token: string, ring: Keyring, options: SealOptions): un
   const iv = packed.subarray(0, IV_BYTES);
   const tag = packed.subarray(packed.length - TAG_BYTES);
   const body = packed.subarray(IV_BYTES, packed.length - TAG_BYTES);
-  try {
+  const decrypt = (aad: Buffer | undefined): unknown => {
     const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_BYTES });
-    if (options.aad !== undefined) decipher.setAAD(Buffer.from(options.aad));
+    if (aad) decipher.setAAD(aad);
     decipher.setAuthTag(tag);
     const plain = Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
     return JSON.parse(plain) as unknown;
-  } catch {
-    throw new AeadError('token failed authentication');
+  };
+  const legacyAad = options.aad === undefined ? undefined : Buffer.from(options.aad);
+  // Values sealed before the prefix was authenticated (stored client secrets among them) must still open.
+  for (const aad of [boundAad(options), legacyAad]) {
+    try {
+      return decrypt(aad);
+    } catch {
+      // try the next form
+    }
   }
+  throw new AeadError('token failed authentication');
 };

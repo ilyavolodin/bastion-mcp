@@ -36,10 +36,7 @@ export const knownSandboxState = async (infra: Infra, now: Date): Promise<GcKnow
  * unknown or whose lease expired more than 10 minutes ago (`collectGarbage` + `selectClaimsToDelete`). Drivers
  * without that method (bubblewrap) are swept through `list()`: a sandbox no instance row refers to is destroyed.
  */
-export const sandboxGarbageCollection: TaskFn = async ({ infra, deps, now }) => {
-  const driver = deps.driver;
-  if (!driver) return { skipped: 'no driver' };
-  const at = now();
+export const collectOrphanSandboxes = async (infra: Infra, driver: SandboxDriver, at: Date) => {
   if (canCollect(driver)) {
     const decisions = await driver.collectGarbage(await knownSandboxState(infra, at));
     return { driver: 'kubernetes', deleted: decisions.filter((d) => d.delete).map((d) => d.name) };
@@ -58,3 +55,7 @@ export const sandboxGarbageCollection: TaskFn = async ({ infra, deps, now }) => 
   }
   return { driver: 'list', deleted };
 };
+
+/** The scheduled form, for a process that hosts both the scheduler and a driver (the `all` role). */
+export const sandboxGarbageCollection: TaskFn = async ({ infra, deps, now }) =>
+  deps.driver ? collectOrphanSandboxes(infra, deps.driver, now()) : { skipped: 'no driver' };

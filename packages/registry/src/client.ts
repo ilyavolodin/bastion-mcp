@@ -181,6 +181,8 @@ export const createRegistryClient = (options: RegistryClientOptions): RegistryCl
     } catch (error) {
       throw new RegistryUnavailableError('registry request failed', { cause: error });
     }
+    // An unread body holds its connection until it is collected.
+    if (!response.ok) await response.body?.cancel().catch(() => undefined);
     if (response.status === 404) throw new RegistryNotFoundError(`registry has no ${path}`);
     if (!response.ok) {
       throw new RegistryUnavailableError(`registry answered HTTP ${response.status}`, {

@@ -18,13 +18,13 @@ import {
   ValidationApiError,
 } from '../errors';
 import { toPolicyPrincipal } from '../framework/auth';
-import { parseSort } from '../framework/conventions';
 import type { ApiDeps } from '../ports';
 import type { SecretMeta } from '../ports/secrets';
 import type { Page, Row } from '../ports/store';
 import type { installationCreateSchema, installationPatchSchema } from '../schemas/installations';
+import { visiblePage } from './catalog/entries';
 import { CrudService, type ReadCtx, type WriteCtx } from './crud';
-import { installationResource, withServiceTeam } from './resources';
+import { catalogEntryResource, installationResource, withServiceTeam } from './resources';
 
 export const installations = new CrudService({
   collection: 'installations',
@@ -70,31 +70,20 @@ export const listInstallations = async (
     catalogEntryId?: string | undefined;
   },
 ): Promise<Page<Row>> => {
-  const page = await ctx.deps.store.list('installations', {
-    limit: query.limit,
-    cursor: query.cursor,
-    q: query.q,
-    sort: parseSort(query.sort),
-    where: {
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.catalogEntryId ? { catalogEntryId: query.catalogEntryId } : {}),
-    },
-  });
-  const items: Row[] = [];
-  for (const row of page.items) {
+  const where = {
+    ...(query.status ? { status: query.status } : {}),
+    ...(query.catalogEntryId ? { catalogEntryId: query.catalogEntryId } : {}),
+  };
+  // Rows the caller may not see are replaced by later ones, so a page is not cut short by them.
+  return visiblePage(ctx, 'installations', query, where, async (row) => {
     const entry = str(row.catalogEntryId)
       ? await ctx.deps.store.get('catalog_entries', String(row.catalogEntryId))
       : null;
-    if (
-      ctx.can(
-        'installation.manage',
-        installationResource(await withServiceTeam(ctx.deps, row), entry),
-      )
-    ) {
-      items.push(row);
-    }
-  }
-  return { items, nextCursor: page.nextCursor };
+    return ctx.can(
+      'installation.manage',
+      installationResource(await withServiceTeam(ctx.deps, row), entry),
+    );
+  });
 };
 
 // --- creation -----------------------------------------------------------------------------------------
@@ -134,7 +123,10 @@ export const createInstallation = async (ctx: WriteCtx, body: CreateBody): Promi
   let version: Row | null = null;
   if (body.catalogEntryId !== undefined) {
     entry = await tx.store.get('catalog_entries', body.catalogEntryId);
-    if (!entry) throw new NotFoundApiError('catalog entry');
+    // A team install is authorized on the team, so sight of the entry is checked here (personal ones: the route).
+    if (!entry || (owner.type === 'team' && !ctx.can('seeCatalog', catalogEntryResource(entry)))) {
+      throw new NotFoundApiError('catalog entry');
+    }
     const versionId = body.catalogVersionId ?? str(entry.currentVersionId);
     if (!versionId) {
       throw new ConflictApiError('the catalog entry has no published version', {

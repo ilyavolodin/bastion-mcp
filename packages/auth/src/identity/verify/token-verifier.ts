@@ -125,7 +125,18 @@ export class TokenVerifier {
     if (this.lastUsed.size === 0) return;
     const updates = [...this.lastUsed].map(([id, at]) => ({ id, at }));
     this.lastUsed.clear();
-    await this.opts.pats.touchLastUsed(updates);
+    try {
+      await this.opts.pats.touchLastUsed(updates);
+    } catch (error) {
+      // Kept for the next flush, unless the token was used again meanwhile.
+      for (const { id, at } of updates) if (!this.lastUsed.has(id)) this.noteUse(id, at);
+      throw error;
+    }
+  }
+
+  private noteUse(id: string, at: Date): void {
+    if (!this.lastUsed.has(id) && this.lastUsed.size >= CACHE_MAX) return;
+    this.lastUsed.set(id, at);
   }
 
   private challenge(
@@ -332,7 +343,7 @@ export class TokenVerifier {
         throw this.insufficient(surface, url, 'token is restricted to another endpoint');
       }
     }
-    this.lastUsed.set(pat.id, new Date(now));
+    this.noteUse(pat.id, new Date(now));
     return buildPrincipal(record, {
       authMethod: 'pat',
       scopes: pat.scopes,

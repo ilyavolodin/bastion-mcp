@@ -2,8 +2,10 @@ import type { TaskFn } from '../types';
 import { autoInstallPolicy, autoInstallReconcile, autoInstallUser } from './auto-install';
 import { kekRewrap, keyRotation } from './keys';
 import { cleanupExpired, pinReverification, upstreamTokenSweep } from './maintenance';
+import { marketplaceReconcile } from './marketplace-reconcile';
 import { mirrorPush } from './mirror-push';
 import { applyRetention, ensureTelemetryPartitions } from './partitions';
+import { pluginSourceSync } from './plugin-sources';
 import { registryFullResync, registrySyncDue, registrySyncOne } from './registry-sync';
 import { rollups } from './rollups';
 import { sandboxGarbageCollection } from './sandbox-gc';
@@ -20,6 +22,8 @@ export const TASKS = {
   'pins:reverify': pinReverification,
   'sandbox:gc': sandboxGarbageCollection,
   'mirror:push': mirrorPush,
+  'plugin-sources:sync': pluginSourceSync,
+  'marketplaces:reconcile': marketplaceReconcile,
   'auto-install:policy': autoInstallPolicy,
   'auto-install:user': autoInstallUser,
   'auto-install:reconcile': autoInstallReconcile,
@@ -34,9 +38,11 @@ export type TaskName = keyof typeof TASKS;
 export const CRON: readonly { schedule: string; task: TaskName }[] = [
   { schedule: '* * * * *', task: 'rollups' },
   { schedule: '* * * * *', task: 'registry:sync-due' },
+  { schedule: '* * * * *', task: 'marketplaces:reconcile' },
   { schedule: '*/5 * * * *', task: 'sandbox:gc' },
   { schedule: '*/5 * * * *', task: 'mirror:push' },
   { schedule: '17 * * * *', task: 'oidc:cleanup' },
+  { schedule: '47 * * * *', task: 'plugin-sources:sync' },
   { schedule: '5 2 * * *', task: 'partitions:ensure' },
   { schedule: '25 2 * * *', task: 'retention:apply' },
   { schedule: '35 2 * * *', task: 'keys:rotate' },

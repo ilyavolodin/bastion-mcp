@@ -17,23 +17,32 @@ export class LineSplitter {
     while (nl >= 0) {
       const line = this.pending.slice(0, nl).replace(/\r$/, '');
       this.pending = this.pending.slice(nl + 1);
+      // The bound applies to the line, wherever the chunks happened to break it.
       if (this.overflowed) this.overflowed = false;
-      else lines.push(line);
+      else lines.push(line.length > this.maxLineChars ? this.cut(line) : line);
       nl = this.pending.indexOf('\n');
     }
-    if (this.pending.length > this.maxLineChars) {
-      lines.push(this.pending.slice(0, 8192));
+    // One character of slack: the `\r` of a `\r\n` that has not fully arrived does not count against the line.
+    if (this.overflowed) this.pending = '';
+    else if (this.pending.length > this.maxLineChars + 1) {
+      lines.push(this.cut(this.pending));
       this.pending = '';
       this.overflowed = true;
     }
     return lines;
   }
 
+  private cut(line: string): string {
+    return line.slice(0, Math.min(this.maxLineChars, 8192));
+  }
+
   /** The unterminated tail at end of stream. */
   flush(): string | undefined {
     const rest = this.pending + this.decoder.end();
     this.pending = '';
-    return rest.length > 0 && !this.overflowed ? rest.replace(/\r$/, '') : undefined;
+    if (rest.length === 0 || this.overflowed) return undefined;
+    const line = rest.replace(/\r$/, '');
+    return line.length > this.maxLineChars ? this.cut(line) : line;
   }
 }
 

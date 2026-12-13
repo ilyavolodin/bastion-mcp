@@ -239,7 +239,10 @@ export class SdkUpstreamSession implements UpstreamSession {
           method: 'notifications/message',
           ...(isRecord(n.params) ? { params: n.params } : {}),
         };
-        const emitters = [...this.inflight].flatMap((call) => (call.emit ? [call.emit] : []));
+        // Resumable legacy calls are tracked as scopes, the rest as in-flight calls.
+        const emitters = [...this.inflight, ...this.scopes].flatMap((call) =>
+          call.emit ? [call.emit] : [],
+        );
         if (emitters.length === 0) this.dispatchNotification(note);
         for (const emit of emitters) emit(note);
       }) as never,
@@ -356,8 +359,9 @@ export class SdkUpstreamSession implements UpstreamSession {
 
   async request(method: string, params: JsonObject, options: OpOptions): Promise<SessionOutcome> {
     if (this._closed) throw new Error('upstream session is closed');
-    if (method.startsWith('tasks/') || method === 'tools/call')
-      this.assertExtensionUse(method, options);
+    // A `tools/call` uses the Tasks extension only when it asks for a task.
+    if (method.startsWith('tasks/') || (method === 'tools/call' && params.task !== undefined))
+      this.assertExtensionUse(options);
     const timeout = this.effectiveTimeout(method, options);
     const sendParams = this.sendParams(params, options);
     if (this.era === 'legacy' && CONTINUABLE_METHODS.has(method)) {
@@ -385,8 +389,7 @@ export class SdkUpstreamSession implements UpstreamSession {
   }
 
   /** A blocked or unlisted extension must not be used even if the downstream asked for it (6.8). */
-  private assertExtensionUse(method: string, options: OpOptions): void {
-    if (!method.startsWith('tasks/')) return;
+  private assertExtensionUse(options: OpOptions): void {
     const allowed = extensionAllowed(
       'io.modelcontextprotocol/tasks',
       this.installation.extensions,

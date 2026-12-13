@@ -18,7 +18,7 @@ import type { ApiDeps } from '../../ports';
 import type { VersionTestRun } from '../../ports/catalog';
 import type { Page, Row } from '../../ports/store';
 import { nowIso, type WriteCtx } from '../crud';
-
+import { publishFollowers } from '../marketplaces';
 import { entries } from './entries';
 import type { Deps } from './shared';
 
@@ -296,6 +296,7 @@ export const publishVersion = async (
     },
   });
   ctx.tx.configChanged('catalog');
+  await publishFollowers(ctx, entryId);
   return published;
 };
 

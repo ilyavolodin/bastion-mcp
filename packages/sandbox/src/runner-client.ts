@@ -12,6 +12,7 @@ import {
   type StartRequestInput,
   startEventSchema,
 } from './protocol';
+import { MAX_FRAME_BYTES } from './protocol/frames';
 import { SANDBOX_TIMEOUTS_MS } from './timeouts';
 import type { RunnerClient, StdioChannel, StdioHandlers } from './types';
 
@@ -21,7 +22,11 @@ export type RunnerTarget =
 
 /** Parses `host:port` or `unix:<path>` (the `SandboxRef.address` format). */
 export const parseRunnerAddress = (address: string): RunnerTarget => {
-  if (address.startsWith('unix:')) return { kind: 'unix', socketPath: address.slice(5) };
+  if (address.startsWith('unix:')) {
+    const socketPath = address.slice(5);
+    if (!socketPath) throw new TypeError(`invalid runner address "${address}"`);
+    return { kind: 'unix', socketPath };
+  }
   const i = address.lastIndexOf(':');
   const port = Number(address.slice(i + 1));
   if (i <= 0 || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -247,6 +252,7 @@ export class HttpRunnerClient implements RunnerClient {
           : `ws://${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}/v1/stdio`;
       const ws = new WebSocket(url, [STDIO_SUBPROTOCOL], {
         headers: this.headers(),
+        maxPayload: MAX_FRAME_BYTES,
         handshakeTimeout: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         ...(signal ? { signal } : {}),
       });

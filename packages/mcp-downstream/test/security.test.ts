@@ -216,7 +216,7 @@ describe('23.3 requestState attacks over HTTP (modern)', () => {
         args: { text: 'x' },
         ...over,
       },
-      { now },
+      { nowSeconds: now },
     );
 
   it('6.5 22.1 a valid state works; tampered, other-user, other-args, expired and unprefixed states are -32602 invalid requestState', async () => {

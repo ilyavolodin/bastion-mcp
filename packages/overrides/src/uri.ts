@@ -3,6 +3,8 @@
  * that resource templates use (pinned variable substitution and read-time matching).
  */
 
+import RE2 from 're2';
+
 export const uriPrefixOf = (installationSlug: string): string => `bastion+${installationSlug}:`;
 
 /** `bastion+{installationSlug}:{original}` (7.4). */
@@ -70,12 +72,37 @@ const safeDecode = (value: string): string => {
   }
 };
 
+/** Separators of the operators that write each variable behind its own mark. */
+const SEPARATED: Record<string, { mark: string; value: string }> = {
+  '/': { mark: '/', value: '[^/?#]*' },
+  '.': { mark: '\\.', value: '[^./?#]*' },
+  ';': { mark: ';', value: '[^;/?#]*' },
+};
+
+/** The pattern of one expression, with one capture per variable. */
+const expressionPattern = (op: string, count: number): string => {
+  const each = (group: (i: number) => string): string[] =>
+    Array.from({ length: count }, (_, i) => group(i));
+  if (op === '+' || op === '#') {
+    // A reserved value may hold commas, so only the last variable of a list takes them.
+    const groups = each((i) => (i < count - 1 ? '([^,]+)' : '(.+?)')).join(',');
+    return `${op === '#' ? '#' : ''}${groups}`;
+  }
+  if (op === '') return each(() => '([^/?#,]+)').join(',');
+  const separated = SEPARATED[op];
+  // A single variable keeps its mark in the value; several are told apart by it.
+  if (count === 1 || !separated) return '([^?#]*)';
+  return each(() => `(?:${separated.mark}(${separated.value}))?`).join('');
+};
+
 /**
  * Matches `uri` against a template and returns the (decoded) variables, or `null`. Query
  * expansions (`{?a,b}`, `{&a}`) match any query string and are not captured.
+ *
+ * Templates come from upstream servers and URIs from clients, so this runs on RE2: matching time is linear.
  */
 export const matchUriTemplate = (template: string, uri: string): Record<string, string> | null => {
-  const names: string[] = [];
+  const captures: { name: string; prefix: string }[] = [];
   let pattern = '';
   let last = 0;
   for (const m of template.matchAll(EXPRESSION)) {
@@ -84,20 +111,21 @@ export const matchUriTemplate = (template: string, uri: string): Record<string, 
     const op = m[1] as string;
     const vars = variableNames(m[2] as string);
     if (op === '?' || op === '&') {
-      pattern += '(?:\\?[^#]*)?';
+      pattern += `(?:\\${op}[^#]*)?`;
       continue;
     }
-    names.push(...vars);
-    const cls = op === '+' || op === '#' ? '.+?' : op === '' ? '[^/?#,]+' : '[^?#]*';
-    const groups = vars.map(() => `(${cls})`).join(',');
-    pattern += `${op === '#' ? '#' : ''}${groups}`;
+    const named = op === ';' && vars.length > 1;
+    captures.push(...vars.map((name) => ({ name, prefix: named ? `${name}=` : '' })));
+    pattern += expressionPattern(op, vars.length);
   }
   pattern += escapeRegExp(template.slice(last));
-  const match = new RegExp(`^${pattern}$`).exec(uri);
+  const match = new RE2(`^${pattern}$`, 'u').exec(uri);
   if (!match) return null;
   const out: Record<string, string> = {};
-  names.forEach((n, i) => {
-    out[n] = safeDecode(match[i + 1] as string);
+  captures.forEach(({ name, prefix }, i) => {
+    const value = match[i + 1];
+    if (value === undefined) return;
+    out[name] = safeDecode(value.startsWith(prefix) ? value.slice(prefix.length) : value);
   });
   return out;
 };

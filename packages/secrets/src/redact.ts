@@ -59,7 +59,8 @@ export const scrub = (value: unknown): unknown => {
 /** Masks bearer tokens and any of the given known secret values inside free text. */
 export const redactSecrets = (text: string, secrets: readonly string[] = []): string => {
   let out = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${REDACTED}`);
-  for (const secret of secrets) {
+  // Longest first: masking a secret that is part of another would leave the rest of the longer one behind.
+  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
     if (secret.length >= 4) out = out.split(secret).join(REDACTED);
   }
   return out;

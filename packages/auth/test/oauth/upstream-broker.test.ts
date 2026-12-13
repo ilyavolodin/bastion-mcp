@@ -158,6 +158,31 @@ describe('9.6 discovery', () => {
     expect(d.resource).toBe('https://up.example/mcp');
   });
 
+  it('MED-13 matches the PRM resource on whole path segments', async () => {
+    const found = async (resource: string, mcpUrl: string) => {
+      const fetchStub: typeof fetch = async (input) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes('oauth-protected-resource')) {
+          return Response.json({ resource, authorization_servers: ['https://as.example'] });
+        }
+        if (url.includes('oauth-authorization-server')) {
+          return Response.json({
+            issuer: 'https://as.example',
+            authorization_endpoint: 'https://as.example/a',
+            token_endpoint: 'https://as.example/t',
+            code_challenge_methods_supported: ['S256'],
+          });
+        }
+        return new Response('', { status: 404 });
+      };
+      return (await discoverUpstream({ mcpUrl, fetch: fetchStub })).resource;
+    };
+    const up = 'https://up.example';
+    expect(await found(`${up}/mcp`, `${up}/mcp-admin`)).toBe(`${up}/mcp-admin`);
+    expect(await found(`${up}/mcp`, `${up}/mcp/e`)).toBe(`${up}/mcp`);
+    expect(await found(`${up}/`, `${up}/mcp`)).toBe(`${up}/`);
+  });
+
   it('9.6 sends no unauthenticated call to the MCP URL when the well-known metadata answers', async () => {
     const posts: string[] = [];
     const fetchStub: typeof fetch = async (input, init) => {

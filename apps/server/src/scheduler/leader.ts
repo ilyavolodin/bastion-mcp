@@ -7,11 +7,19 @@ const SCHEDULER_LOCK_SQL = `SELECT pg_try_advisory_lock(hashtext('bastion-schedu
 /** A lock or keepalive query that takes longer than this means the leader connection is dead. */
 export const LEADER_QUERY_TIMEOUT_MS = 5_000;
 
+/** One term of leadership, from gaining the lock to losing it. */
+export type LeaderTerm = {
+  /** False once the lock of this term is gone, even if this replica was elected again since. */
+  isCurrent(): boolean;
+  /** Releases the lock because the work it guards died; the election goes on. */
+  relinquish(): Promise<void>;
+};
+
 export type LeaderElectionOptions = {
   connectionString: string;
   retryMs: number;
   keepaliveMs: number;
-  onGained: () => Promise<void> | void;
+  onGained: (term: LeaderTerm) => Promise<void> | void;
   onLost: () => Promise<void> | void;
   log?: (message: string, fields?: Record<string, unknown>) => void;
 };
@@ -26,6 +34,7 @@ export class LeaderElection {
   private client: pg.Client | undefined;
   private timer: NodeJS.Timeout | undefined;
   private leader = false;
+  private term = 0;
   private stopped = true;
   private busy = false;
   private pid: number | undefined;
@@ -67,6 +76,7 @@ export class LeaderElection {
 
   private schedule(ms: number): void {
     if (this.stopped) return;
+    clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.tick(), ms);
     this.timer.unref?.();
   }
@@ -114,15 +124,27 @@ export class LeaderElection {
       this.pid = res.rows[0].pid;
       this.leader = true;
       this.options.log?.('scheduler leadership gained');
-      await this.options.onGained();
+      await this.options.onGained(this.currentTerm());
     } catch (error) {
-      client.removeAllListeners();
-      client.on('error', () => undefined);
-      await client.end().catch(() => undefined);
       this.options.log?.('scheduler election failed', {
         err: errorMessage(error),
       });
+      if (this.client === client) return this.giveUp(true);
+      client.removeAllListeners();
+      client.on('error', () => undefined);
+      await client.end().catch(() => undefined);
     }
+  }
+
+  private currentTerm(): LeaderTerm {
+    const term = ++this.term;
+    const isCurrent = () => this.leader && this.term === term;
+    return {
+      isCurrent,
+      relinquish: async () => {
+        if (isCurrent()) await this.giveUp(true);
+      },
+    };
   }
 
   private async keepalive(): Promise<void> {

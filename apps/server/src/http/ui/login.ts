@@ -318,7 +318,11 @@ export const registerLoginRoutes = async (
       const body = (req.body ?? {}) as FormBody;
       const returnTo = safeReturnTo(body.return_to);
       const json = req.headers['content-type']?.includes('application/json') === true;
-      if (!json && !formCsrfOk(req, body._csrf)) {
+      if (json) {
+        // A JSON client sends the token as the header, like every other state-changing API call (9.2).
+        const header = req.headers[CSRF_HEADER] as string | undefined;
+        if (!formCsrfOk(req, header)) return reply.code(403).send({ error: 'csrf' });
+      } else if (!formCsrfOk(req, body._csrf)) {
         return errorPage(reply, 403, 'The form expired. Reload the page and try again.', {
           back: BACK_TO_SIGN_IN,
         });

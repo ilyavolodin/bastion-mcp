@@ -57,7 +57,7 @@ export const createGitBinaryProvider = (options: GitBinaryProviderOptions = {}):
     async getBranchHead(target, token) {
       const result = await run(
         git,
-        ['ls-remote', urlFor(target), `refs/heads/${target.branch}`],
+        ['ls-remote', '--', urlFor(target), `refs/heads/${target.branch}`],
         envFor(target, token),
         timeoutMs,
       );
@@ -73,6 +73,7 @@ export const createGitBinaryProvider = (options: GitBinaryProviderOptions = {}):
           '--git-dir',
           input.gitdir,
           'push',
+          '--',
           urlFor(target),
           `${input.commit}:refs/heads/${target.branch}`,
           ...input.tags.map((t) => `refs/tags/${t}:refs/tags/${t}`),

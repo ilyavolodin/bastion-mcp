@@ -86,7 +86,11 @@ export const rollupMinute = (rows: readonly RollupInputRow[]): MinuteStats[] => 
     const idx = latencyBucketIndex(row.durationMs);
     stats.latencyBuckets[idx] = (stats.latencyBuckets[idx] ?? 0) + 1;
   }
-  return [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, v]) => v);
+  return [...map.entries()]
+    .sort(
+      ([a, x], [b, y]) => x.bucket.getTime() - y.bucket.getTime() || (a < b ? -1 : a > b ? 1 : 0),
+    )
+    .map(([, v]) => v);
 };
 
 /** Merge stats rows that share a key (used for minute -> hour -> day roll-ups). */

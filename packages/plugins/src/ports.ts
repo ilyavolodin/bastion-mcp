@@ -65,9 +65,26 @@ export type MarketplaceRow = {
   mirrorStatus: MirrorState | null;
 };
 
-export type ResolvedReleaseItem = ReleaseItem & { entryId: string; versionId: string };
+/**
+ * What a release read besides the version's own files. Both can change after publication, so a release records them
+ * to be replayed byte for byte.
+ */
+export type ReleasePins = {
+  entrySnapshot?: { slug: string; displayName: string; kind: string } | undefined;
+  /** Version ids of the referenced skills, keyed by `slug@label` (empty label: the then-current version). */
+  skillVersionIds?: Record<string, string> | undefined;
+};
 
-export type ReleaseItemRef = { entryId: string; versionId: string; policy: ItemPolicy };
+export type ResolvedReleaseItem = ReleaseItem & {
+  entryId: string;
+  versionId: string;
+} & ReleasePins;
+
+export type ReleaseItemRef = {
+  entryId: string;
+  versionId: string;
+  policy: ItemPolicy;
+} & ReleasePins;
 
 /** `marketplaces` and `marketplace_items` (16.2), plus resolution of item versions to content. */
 export interface MarketplaceStore {

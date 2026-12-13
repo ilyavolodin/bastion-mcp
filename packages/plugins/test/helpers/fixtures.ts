@@ -11,9 +11,12 @@ const goldenDir = join(here, '..', 'golden');
 /** Golden-file assertion; run with `UPDATE_GOLDEN=1` to (re)write the files, then review the diff. */
 export const expectGolden = (name: string, actual: string): void => {
   const path = join(goldenDir, `${name}.golden`);
-  if (process.env.UPDATE_GOLDEN === '1' || !existsSync(path)) {
+  if (process.env.UPDATE_GOLDEN === '1') {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, actual);
+  } else if (!existsSync(path)) {
+    // A baseline that writes itself approves whatever the code produces.
+    throw new Error(`no golden file ${name}; create it with UPDATE_GOLDEN=1 and review it`);
   }
   expect(actual).toBe(readFileSync(path, 'utf8'));
 };

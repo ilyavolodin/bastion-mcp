@@ -26,13 +26,20 @@ export type CrudConfig = {
   unique?: string;
 };
 
-const SENSITIVE = /secret|token|password|hash|private|credential/i;
+const SENSITIVE =
+  /secret|token|password|hash|private|credential|^(proxy-)?authorization$|cookie|api[-_]?key/i;
 
 /** Audit diffs never carry secret-looking values (22.3). */
 export const redact = (value: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(
-    Object.entries(value).map(([k, v]) => [k, SENSITIVE.test(k) ? '[redacted]' : v]),
+    Object.entries(value).map(([k, v]) => [k, SENSITIVE.test(k) ? '[redacted]' : redactNested(v)]),
   );
+
+const redactNested = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(redactNested);
+  if (typeof value !== 'object' || value === null || value instanceof Date) return value;
+  return redact(value as Record<string, unknown>);
+};
 
 /** A random base64url token of `bytes` bytes from the injected source (default `crypto.randomBytes`). */
 export const randomToken = (deps: ApiDeps, bytes: number): string =>

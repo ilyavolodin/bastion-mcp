@@ -48,10 +48,17 @@ export const withPartitionRetry = async <T>(
   table: PartitionedTable,
   fn: () => Promise<T>,
 ): Promise<T> => {
+  // Inside a transaction a failed statement poisons everything after it, so the attempt runs under a savepoint.
+  // A transaction client is the one without `$connect`.
+  const savepoint = !('$connect' in db && typeof db.$connect === 'function');
+  if (savepoint) await db.$executeRawUnsafe('SAVEPOINT bastion_partition');
   try {
-    return await fn();
+    const result = await fn();
+    if (savepoint) await db.$executeRawUnsafe('RELEASE SAVEPOINT bastion_partition');
+    return result;
   } catch (error) {
     if (!/no partition of relation/i.test(String(error))) throw error;
+    if (savepoint) await db.$executeRawUnsafe('ROLLBACK TO SAVEPOINT bastion_partition');
     await ensurePartitions(db, table, PARTITION_DAYS_AHEAD);
     return fn();
   }

@@ -312,7 +312,7 @@ export const createCollection = (ctx: StoreContext, spec: CollectionSpec): Colle
       if (f.type === 'Json') return null;
       try {
         const v = toDbValue(f, value);
-        and.push({ [name]: f.array ? { has: Array.isArray(v) ? v[0] : v } : v });
+        and.push({ [name]: f.array ? { hasSome: v } : v });
       } catch {
         return null;
       }

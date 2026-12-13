@@ -84,8 +84,10 @@ export function CommandPalette() {
       queryKey: ['installations', s.id, 'palette-tools'],
       enabled: open,
       staleTime: STALE_LONG_MS,
-      queryFn: () =>
-        api.get(`/installations/${s.id}/tools`).then((res) => toCapabilities('tool', res)),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        api
+          .get(`/installations/${s.id}/tools`, { signal })
+          .then((res) => toCapabilities('tool', res)),
     })),
   });
 

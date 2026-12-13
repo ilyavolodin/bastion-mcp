@@ -81,6 +81,20 @@ export const formCsrfOk = (req: FastifyRequest, field: unknown): boolean => {
   );
 };
 
+/**
+ * The check of a form post: the double submit, and once signed in also against the session’s own token, so that a
+ * cookie planted by a sibling subdomain does not pass.
+ */
+export const sessionCsrfOk = async (
+  { auth }: UiDeps,
+  req: FastifyRequest,
+  field: unknown,
+): Promise<boolean> => {
+  if (!formCsrfOk(req, field)) return false;
+  const sid = cookieValue(req, SESSION_COOKIE);
+  return !sid || auth.sessions.checkCsrf(sid, field as string);
+};
+
 /** The signed-in browser session as a principal, or null. */
 export const sessionPrincipal = async (
   { auth }: UiDeps,

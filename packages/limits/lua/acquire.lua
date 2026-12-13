@@ -8,5 +8,7 @@ if count >= tonumber(ARGV[3]) then
   return {0, count}
 end
 redis.call('ZADD', KEYS[1], ARGV[2], ARGV[4])
-redis.call('PEXPIREAT', KEYS[1], ARGV[2])
+-- Set the expiry of a new key, then only ever move it later: a worker whose clock is behind must not cut other leases short.
+redis.call('PEXPIREAT', KEYS[1], ARGV[2], 'NX')
+redis.call('PEXPIREAT', KEYS[1], ARGV[2], 'GT')
 return {1, count + 1}

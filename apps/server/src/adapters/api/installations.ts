@@ -197,14 +197,21 @@ export const createInstallationApiPorts = (
     const started = performance.now();
     let client: Awaited<ReturnType<typeof connectAsPrincipal>> | undefined;
     try {
-      client = await connectAsPrincipal(infra, auth, principal.id, slug);
+      client = await connectAsPrincipal(infra, auth, principal.id, slug, input.signal);
       const request: TryRequest = input.request;
+      const options = input.signal ? { signal: input.signal } : undefined;
       const result =
         request.kind === 'tool'
-          ? await client.callTool({ name: request.name, arguments: request.arguments ?? {} })
+          ? await client.callTool(
+              { name: request.name, arguments: request.arguments ?? {} },
+              options,
+            )
           : request.kind === 'prompt'
-            ? await client.getPrompt({ name: request.name, arguments: request.arguments ?? {} })
-            : await client.readResource({ uri: request.uri });
+            ? await client.getPrompt(
+                { name: request.name, arguments: request.arguments ?? {} },
+                options,
+              )
+            : await client.readResource({ uri: request.uri }, options);
       return {
         result,
         isError: (result as { isError?: unknown }).isError === true,
@@ -231,7 +238,7 @@ export const createInstallationApiPorts = (
       },
     },
     connect: {
-      async begin({ installationId, principalId }) {
+      async begin({ installationId, principalId, returnTo }) {
         const installation = await lookup.get(installationId);
         if (!installation) {
           throw new BastionError('NOT_FOUND', 'this installation does not use OAuth', {
@@ -242,6 +249,7 @@ export const createInstallationApiPorts = (
           return await auth.broker.startAuthorization(
             { type: 'user', id: principalId },
             installation,
+            { returnTo },
           );
         } catch (error) {
           // The upstream's sign-in service refused or did not answer: say so instead of a bare 500.

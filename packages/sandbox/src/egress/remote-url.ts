@@ -77,7 +77,7 @@ const failFrom = (error: UrlCheckError, raw: string): never => {
     case 'invalid-url':
       return fail('invalid-url', 'remote URL is not a valid URL');
     case 'scheme':
-
+      return fail('invalid-url', 'remote URL must use HTTP or HTTPS');
     case 'credentials':
       return fail('credentials', 'remote URL must not embed credentials');
     case 'insecure':

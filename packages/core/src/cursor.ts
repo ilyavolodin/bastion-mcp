@@ -32,7 +32,8 @@ export const paginate = <T>(
   options: { pageSize: number; endpointHash: string; cursor?: string | undefined },
 ): Page<T> => {
   const offset = decodeListCursor(options.cursor, options.endpointHash);
-  const end = offset + options.pageSize;
+  // A page always advances, so following `nextCursor` terminates whatever size is configured.
+  const end = offset + Math.max(1, options.pageSize);
   const page: Page<T> = { items: items.slice(offset, end) };
   if (end < items.length) {
     page.nextCursor = encodeListCursor({ offset: end, endpointHash: options.endpointHash });

@@ -278,7 +278,10 @@ export const registerMcpRoutes = async (app: FastifyInstance, deps: HttpDeps): P
           await reply.code(404).send({ error: 'not_found' });
           return true;
         }
-        if (ensured.created) deps.endpointCache.invalidate({ scope: 'user', id: principal.id });
+        if (ensured.created) {
+          deps.endpointCache.invalidate({ scope: 'user', id: principal.id });
+          deps.resolver.forget(principal.id);
+        }
       }
       const resolved = await deps.resolver.resolve(principal, parsed, {
         clientId: principal.clientId ?? '',

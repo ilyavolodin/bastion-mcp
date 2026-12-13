@@ -24,6 +24,7 @@ import {
 import {
   decodeCursor,
   InvalidCursorError,
+  isUuid,
   type Paged,
   type PrismaLike,
   paginate,
@@ -198,7 +199,8 @@ const callCursor = (cursor: string | undefined): { ts: Date; id: string } | unde
   const c = decodeCursor(cursor);
   if (!c) return undefined;
   const [ts, id] = c;
-  if (typeof ts !== 'number' || typeof id !== 'string') throw new InvalidCursorError();
+  if (typeof ts !== 'number' || typeof id !== 'string' || !isUuid(id))
+    throw new InvalidCursorError();
   return { ts: new Date(ts), id };
 };
 

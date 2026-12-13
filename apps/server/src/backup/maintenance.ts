@@ -76,9 +76,15 @@ export const createMaintenance = (redis: Redis, now: () => number = Date.now): M
   };
 };
 
-/** Paths that keep working during maintenance: health, the SPA shell and assets, sign-in. */
-const gatewayPath = (path: string): boolean =>
-  path === '/mcp' || path.startsWith('/mcp/') || path.startsWith('/oauth/');
+/**
+ * Paths closed during maintenance, whatever the method: the gateway, OAuth, SCIM provisioning, and the callbacks and
+ * connect flow that store tokens or provision people. Health, the SPA shell and assets, and local sign-in keep
+ * working.
+ */
+const CLOSED = ['/mcp', '/oauth', '/scim', '/connect', '/auth/callback'];
+
+const closedPath = (path: string): boolean =>
+  CLOSED.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 
 const systemApiPath = (path: string): boolean => path.startsWith('/api/v1/system/');
 
@@ -90,7 +96,7 @@ export const registerMaintenanceGate = (app: FastifyInstance, maintenance: Maint
       path.startsWith('/api/') &&
       !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
       !systemApiPath(path);
-    if (!gatewayPath(path) && !consoleWrite) return;
+    if (!closedPath(path) && !consoleWrite) return;
     if (!(await maintenance.isOn())) return;
     return reply.code(503).header('retry-after', '60').send({
       error: 'maintenance',

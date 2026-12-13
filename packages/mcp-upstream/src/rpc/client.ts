@@ -12,6 +12,7 @@ import {
   type OpEvent,
   opEventSchema,
   opPath,
+  type ResumeBody,
   resumePath,
   type SubscriptionBody,
   sessionResponsePath,
@@ -239,7 +240,7 @@ export class InternalRpcClient {
   forwardResume(
     address: string,
     continuationId: string,
-    body: { inputResponses: Record<string, unknown>; ctx: WireContext },
+    body: ResumeBody,
     options: {
       signal?: AbortSignal | undefined;
       onNotification?: ((n: UpstreamNotification) => void) | undefined;

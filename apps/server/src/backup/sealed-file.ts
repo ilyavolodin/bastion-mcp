@@ -7,6 +7,7 @@
  */
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { z } from 'zod';
 
 const MAGIC = Buffer.from('BSTNBK01', 'utf8');
 const IV_BYTES = 12;
@@ -22,18 +23,32 @@ const MAX_PLAIN_BYTES = 2 * 1024 * 1024 * 1024;
 
 export class BackupFileError extends Error {}
 
-export type BackupHeader = {
-  format: 1;
-  kdf: 'scrypt';
-  n: number;
-  r: number;
-  p: number;
-  salt: string;
-  iv: string;
-  createdAt: string;
-  /** Last migration applied when the backup was taken. */
-  migration: string | null;
-};
+const base64Of = (bytes: number) =>
+  z.string().refine((value) => Buffer.from(value, 'base64').length === bytes);
+
+/** The header is read before anything is authenticated, so every field is bounded here. */
+const headerSchema = z
+  .object({
+    format: z.literal(1),
+    kdf: z.literal('scrypt'),
+    n: z
+      .number()
+      .int()
+      .min(2)
+      .max(2 ** 20)
+      .refine((n) => (n & (n - 1)) === 0),
+    r: z.number().int().min(1).max(16),
+    p: z.number().int().min(1).max(4),
+    salt: base64Of(SALT_BYTES),
+    iv: base64Of(IV_BYTES),
+    createdAt: z.string(),
+    /** Last migration applied when the backup was taken. */
+    migration: z.string().nullable(),
+  })
+  // What scrypt itself needs: more is refused by Node with an error of its own.
+  .refine((h) => 128 * h.n * h.r < KDF_MAXMEM);
+
+export type BackupHeader = z.infer<typeof headerSchema>;
 
 const deriveKey = (passphrase: string, header: Pick<BackupHeader, 'n' | 'r' | 'p' | 'salt'>) =>
   new Promise<Buffer>((resolve, reject) => {
@@ -97,18 +112,20 @@ export const readBackupHeader = (file: Buffer): { header: BackupHeader; aad: Buf
   if (headerLength > 64 * 1024 || file.length < end + TAG_BYTES) {
     throw new BackupFileError('the backup file is truncated or damaged');
   }
-  let header: BackupHeader;
+  let raw: unknown;
   try {
-    header = JSON.parse(file.subarray(MAGIC.length + 4, end).toString('utf8')) as BackupHeader;
+    raw = JSON.parse(file.subarray(MAGIC.length + 4, end).toString('utf8'));
   } catch {
     throw new BackupFileError('the backup file header is damaged');
   }
-  if (header.format !== 1 || header.kdf !== 'scrypt') {
+  const described = z.object({ format: z.unknown(), kdf: z.unknown() }).safeParse(raw);
+  if (!described.success) throw new BackupFileError('the backup file header is damaged');
+  if (described.data.format !== 1 || described.data.kdf !== 'scrypt') {
     throw new BackupFileError('this backup was made by a newer version of Bastion');
   }
-  if (!(header.n <= 2 ** 20 && header.r <= 16 && header.p <= 4)) {
-    throw new BackupFileError('the backup file header is damaged');
-  }
+  const parsed = headerSchema.safeParse(raw);
+  if (!parsed.success) throw new BackupFileError('the backup file header is damaged');
+  const header = parsed.data;
   return { header, aad: file.subarray(0, end) };
 };
 
@@ -136,8 +153,14 @@ export const openBackup = async (
     } catch {
       throw new BackupFileError('wrong passphrase, or the backup file is damaged');
     }
-    const json = gunzipSync(plain, { maxOutputLength: MAX_PLAIN_BYTES });
-    return { document: JSON.parse(json.toString('utf8')), header };
+    let document: unknown;
+    try {
+      const json = gunzipSync(plain, { maxOutputLength: MAX_PLAIN_BYTES });
+      document = JSON.parse(json.toString('utf8'));
+    } catch {
+      throw new BackupFileError('the backup file content is damaged');
+    }
+    return { document, header };
   } finally {
     key.fill(0);
   }

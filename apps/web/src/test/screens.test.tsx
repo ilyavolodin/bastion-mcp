@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/mocks/db';
 import { ORG_HOST } from '@/mocks/seed';
 import { expectNoA11yViolations, renderRoute } from './utils';
@@ -90,6 +90,8 @@ describe('Store and install flow (11.2, 11.4)', () => {
   });
 
   it('installs an OAuth server: setup, connect, ready with a copyable config', async () => {
+    // jsdom opens no windows: stand in for the sign-in tab.
+    vi.spyOn(window, 'open').mockReturnValue({ location: { replace: () => undefined } } as never);
     const { user } = await renderRoute('/store?entry=servicedesk');
     await user.click(await screen.findByRole('button', { name: 'Install' }));
     const dialog = await screen.findByRole('dialog', { name: /Install ServiceDesk/ });

@@ -10,7 +10,6 @@ import { FloodLimiter, type Limiter } from '@bastion-mcp/limits';
 import { InflightTracker, type InstallationRegistry } from '@bastion-mcp/mcp-upstream';
 import {
   EndpointCache,
-  installationData,
   RedisSeenUriStore,
   type SeenUriStore,
   type UpstreamItemSource,
@@ -23,10 +22,10 @@ import { createLegacyAdapter } from './adapters/legacy';
 import { createDirectHandler } from './adapters/modern/direct';
 import { createListenAdapter } from './adapters/modern/listen';
 import { createModernAdapter, type ModernAdapter } from './adapters/modern/server';
-import type { BastionRequestContext } from './context';
 import { registerMcpRoutes } from './http/plugin';
 import { EndpointResolver } from './http/resolver';
 import { NotifyHub } from './notify-hub';
+import { createCanReadUri } from './operations/can-read';
 import {
   DEFAULT_SETTINGS,
   defaultGuardProfilePort,
@@ -38,7 +37,6 @@ import {
   type ReadCachePort,
 } from './operations/deps';
 import { createOperations, createOpRunner } from './operations/registry';
-import { policyContextOf, resolveResourceInstallation } from './operations/support';
 import {
   type CallLogPort,
   type CatalogInstallPort,
@@ -200,34 +198,7 @@ export const createDownstream = (deps: DownstreamDeps): Downstream => {
     ...(config.keepAliveMs === undefined ? {} : { keepAliveMs: config.keepAliveMs }),
   });
 
-  const canReadUri = async (rc: BastionRequestContext, uri: string) => {
-    const routed = await resolveResourceInstallation(
-      rc.resolved.endpoint.uriIndex,
-      rc.resolved.installations,
-      uri,
-      {
-        store: seenUris,
-        principalId: rc.principal.id,
-        endpointId: rc.resolved.endpoint.endpointId,
-      },
-    );
-    if (!routed) return { ok: false as const };
-    const { installation } = routed;
-    // Cedar decides readability the same way `resources/read` does (10.3).
-    const profile = deps.profiles ? await deps.profiles.profile(rc.principal) : {};
-    const decision = deps.policy.current().authorize({
-      principal: toPolicyPrincipal(rc.principal, profile),
-      action: 'readResource',
-      resource: { type: 'Resource', installation: installationData(installation), uri },
-      context: policyContextOf(
-        { principal: rc.principal, ip: rc.ip, path: rc.path, clientInfo: undefined },
-        clock.now(),
-      ),
-    });
-    return decision.decision === 'allow'
-      ? { ok: true as const, installationId: installation.id }
-      : { ok: false as const };
-  };
+  const canReadUri = createCanReadUri(operationDeps);
 
   const listen = createListenAdapter({
     hub,

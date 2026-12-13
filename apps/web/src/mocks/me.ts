@@ -36,7 +36,6 @@ export const buildMe = (role: UiRole): Me => ({
   name: 'Dana Whitfield',
   orgRole: ORG_ROLE_OF[role],
   teams: [{ id: PLATFORM_TEAM_ID, name: PLATFORM_TEAM_NAME, role: TEAM_ROLE_OF[role] }],
-  theme: 'light',
   org: {
     name: ORG_NAME,
     host: HOST,

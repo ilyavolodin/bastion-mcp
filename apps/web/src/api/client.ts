@@ -123,7 +123,14 @@ export const clearEtags = (): void => etags.clear();
 export const readCookie = (name: string, source: string = document.cookie): string | null => {
   for (const part of source.split(';')) {
     const [k, ...rest] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(rest.join('='));
+    if (k === name) {
+      const raw = rest.join('=');
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return raw;
+      }
+    }
   }
   return null;
 };
@@ -197,6 +204,7 @@ export async function request<T>(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const onAbort = () => controller.abort();
+  if (options.signal?.aborted) controller.abort();
   options.signal?.addEventListener('abort', onAbort);
   try {
     const res = await generated[verb](path, {
@@ -278,6 +286,27 @@ export const api = {
 
 export type CursorPage<T> = { items: T[]; nextCursor: string | null };
 
+/** Follows `nextCursor` (bounded by `maxPages`) and says whether that reached the end. */
+export async function fetchPages<P extends ApiPath<'get'>>(
+  path: P,
+  query?: LooseQuery<QueryOf<'get', P>>,
+  maxPages = MAX_PAGES_DEFAULT,
+  signal?: AbortSignal,
+): Promise<{ items: ItemOf<ResOf<'get', P>>[]; complete: boolean }> {
+  const items: ItemOf<ResOf<'get', P>>[] = [];
+  let cursor: string | null = null;
+  for (let i = 0; i < maxPages; i++) {
+    const page: CursorPage<ItemOf<ResOf<'get', P>>> = (await request('GET', path, {
+      query: { limit: PAGE_LIMIT, ...(query as Query | undefined), cursor },
+      ...(signal ? { signal } : {}),
+    })) as CursorPage<ItemOf<ResOf<'get', P>>>;
+    items.push(...page.items);
+    if (!page.nextCursor) return { items, complete: true };
+    cursor = page.nextCursor;
+  }
+  return { items, complete: false };
+}
+
 /** Follows `nextCursor` until exhausted (bounded by `maxPages`); items are typed by the operation's page. */
 export async function fetchAll<P extends ApiPath<'get'>>(
   path: P,
@@ -285,16 +314,5 @@ export async function fetchAll<P extends ApiPath<'get'>>(
   maxPages = MAX_PAGES_DEFAULT,
   signal?: AbortSignal,
 ): Promise<ItemOf<ResOf<'get', P>>[]> {
-  const out: ItemOf<ResOf<'get', P>>[] = [];
-  let cursor: string | null = null;
-  for (let i = 0; i < maxPages; i++) {
-    const page: CursorPage<ItemOf<ResOf<'get', P>>> = (await request('GET', path, {
-      query: { limit: PAGE_LIMIT, ...(query as Query | undefined), cursor },
-      ...(signal ? { signal } : {}),
-    })) as CursorPage<ItemOf<ResOf<'get', P>>>;
-    out.push(...page.items);
-    if (!page.nextCursor) break;
-    cursor = page.nextCursor;
-  }
-  return out;
+  return (await fetchPages(path, query, maxPages, signal)).items;
 }

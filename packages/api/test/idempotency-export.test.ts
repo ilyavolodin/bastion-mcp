@@ -21,6 +21,11 @@ class TtlRedis implements RedisLike {
     this.data.set(key, value);
     this.ttls.set(key, ttl);
   }
+  async setIfAbsent(key: string, value: string, ttl: number) {
+    if (this.data.has(key)) return false;
+    await this.set(key, value, ttl);
+    return true;
+  }
   async del(key: string) {
     this.data.delete(key);
   }

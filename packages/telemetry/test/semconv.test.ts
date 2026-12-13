@@ -200,9 +200,8 @@ describe('15.2 trace context', () => {
   it('15.2 falls back to the HTTP traceparent header', () => {
     const sc = trace.getSpanContext(extractTraceContext({}, { traceparent: TP_HDR }));
     expect(sc?.traceId).toBe('11111111111111111111111111111111');
-    expect(
-      trace.getSpanContext(extractTraceContext(undefined, { Traceparent: TP_HDR.toUpperCase() })),
-    ).toBeUndefined();
+    const mixed = trace.getSpanContext(extractTraceContext(undefined, { Traceparent: TP_HDR }));
+    expect(mixed?.traceId).toBe('11111111111111111111111111111111');
     const upper = trace.getSpanContext(extractTraceContext(undefined, { TRACEPARENT: TP_HDR }));
     expect(upper?.traceId).toBe('11111111111111111111111111111111');
   });

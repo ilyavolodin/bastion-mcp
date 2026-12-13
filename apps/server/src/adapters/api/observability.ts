@@ -16,6 +16,7 @@ import type {
   StatsQuery,
   StatsSeries,
 } from '@bastion-mcp/api';
+import { ValidationApiError } from '@bastion-mcp/api';
 import { CALL_OUTCOMES, type Clock, MS, systemClock } from '@bastion-mcp/core';
 import {
   decodeCursor,
@@ -24,8 +25,22 @@ import {
   type PrismaClient,
   type Repositories,
 } from '@bastion-mcp/db';
+import { z } from 'zod';
 
 type Tier = 'minute' | 'hour' | 'day';
+
+const uuid = z.uuid();
+const findingsCursor = z.tuple([z.number().int().min(0).max(8.64e15), uuid]);
+const auditCursor = z
+  .tuple([z.string().regex(/^\d{1,18}$/)])
+  .or(z.tuple([z.number().int().nonnegative()]));
+
+/** Ids and cursor tuples reach SQL casts, `BigInt` and `Date`: what does not fit is the caller's error. */
+const valid = <T>(schema: z.ZodType<T>, value: unknown, path: string): T => {
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  throw new ValidationApiError(`invalid ${path}`, [{ path, message: 'is not valid' }]);
+};
 
 const iso = (d: Date | string | null | undefined): string | null =>
   d === null || d === undefined ? null : new Date(d).toISOString();
@@ -162,6 +177,8 @@ export const createCallReader = ({
     const tier = tierFor(q, from, to);
     const group = groupOf(q.groupBy);
     const col = group ? LOG_COLUMN[group] : Prisma.sql`NULL::text`;
+    if (q.teamId) valid(uuid, q.teamId, 'team');
+    if (q.userId) valid(uuid, q.userId, 'user');
     const inTeam = q.teamId
       ? Prisma.sql`AND c.principal_id IN (SELECT user_id FROM team_memberships WHERE team_id = ${q.teamId}::uuid)`
       : Prisma.empty;
@@ -314,9 +331,10 @@ export const createCallReader = ({
     async findings(filter): Promise<Page<FindingRecord>> {
       const from = filter.from ? new Date(filter.from) : new Date(0);
       const to = filter.to ? new Date(filter.to) : new Date(clock.now() + MS.DAY);
-      const cursor = decodeCursor(filter.cursor);
-      const before = cursor ? new Date(Number(cursor[0])) : to;
-      const beforeId = cursor ? String(cursor[1]) : 'ffffffff-ffff-ffff-ffff-ffffffffffff';
+      const raw = decodeCursor(filter.cursor);
+      const cursor = raw ? valid(findingsCursor, raw, 'cursor') : undefined;
+      const before = cursor ? new Date(cursor[0]) : to;
+      const beforeId = cursor ? cursor[1] : 'ffffffff-ffff-ffff-ffff-ffffffffffff';
       const rows = await prisma.$queryRaw<
         {
           id: string;
@@ -391,14 +409,14 @@ const toAuditView = (e: {
 export const createAuditReader = ({ prisma, repos }: ObservabilityDeps): AuditReader => ({
   async list(filter) {
     if (filter.teamId) {
+      valid(uuid, filter.teamId, 'team');
       // A team's events: its own and those performed by its members (15.6).
       const members = await prisma.teamMembership.findMany({
         where: { teamId: filter.teamId },
         select: { userId: true },
       });
-      const before = filter.cursor
-        ? BigInt(String(decodeCursor(filter.cursor)?.[0] ?? 0))
-        : undefined;
+      const raw = decodeCursor(filter.cursor);
+      const before = raw ? BigInt(valid(auditCursor, raw, 'cursor')[0]) : undefined;
       const rows = await prisma.auditEvent.findMany({
         where: {
           AND: [

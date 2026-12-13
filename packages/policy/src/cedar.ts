@@ -39,6 +39,8 @@ export type PolicyAnalysis = {
    * false for an item the policy cannot apply to that item, so the engine leaves the policy out for it.
    */
   matcher: AttrMatcher | null;
+  /** `context.call` tag names the policy reads; null when a name is computed, so any tag may matter. */
+  tagNames: ReadonlySet<string> | null;
 };
 
 type AttrMatcher = {
@@ -126,6 +128,18 @@ type Json = unknown;
 
 const isResourceVar = (node: Json): boolean => isRecord(node) && node.Var === 'resource';
 
+const CONTAINER_TYPES = new Set(
+  ['Installation', 'CatalogEntry', 'Org', 'Team'].map((type) => `${NAMESPACE}::${type}`),
+);
+
+/** Whether an expression is a literal entity (or set of them) that no tool, prompt or resource can equal. */
+const isContainer = (node: Json): boolean => {
+  if (!isRecord(node)) return false;
+  if (Array.isArray(node.Set)) return node.Set.every(isContainer);
+  const value = isRecord(node.Value) ? node.Value.__entity : undefined;
+  return isRecord(value) && typeof value.type === 'string' && CONTAINER_TYPES.has(value.type);
+};
+
 const walk = (node: Json, attrs: Set<string>, state: { identity: boolean }): void => {
   if (Array.isArray(node)) {
     for (const item of node) walk(item, attrs, state);
@@ -144,6 +158,8 @@ const walk = (node: Json, attrs: Set<string>, state: { identity: boolean }): voi
       continue;
     }
     if (key === 'in' && isRecord(value) && isResourceVar(value.left)) {
+      // `in` is reflexive: `resource in Tool::"x"` tells resources apart unless the right side is surely a container.
+      if (!isContainer(value.right)) state.identity = true;
       walk(value.right, attrs, state);
       continue;
     }
@@ -166,6 +182,23 @@ const entitiesOf = (c: unknown): EntityUidJson[] => {
   return single ? [single] : [];
 };
 
+/** Adds the literal tag names read by `hasTag`/`getTag`; false when some name is not a literal. */
+const collectTagNames = (node: Json, names: Set<string>): boolean => {
+  if (Array.isArray(node)) return node.map((item) => collectTagNames(item, names)).every(Boolean);
+  if (!isRecord(node)) return true;
+  return Object.entries(node)
+    .map(([key, value]) => {
+      let literal = true;
+      if ((key === 'hasTag' || key === 'getTag') && isRecord(value)) {
+        const name = isRecord(value.right) ? value.right.Value : undefined;
+        if (typeof name === 'string') names.add(name);
+        else literal = false;
+      }
+      return collectTagNames(value, names) && literal;
+    })
+    .every(Boolean);
+};
+
 export const analyzePolicyJson = (policy: PolicyJson): PolicyAnalysis => {
   const action = policy.action;
   const actions =
@@ -184,6 +217,11 @@ export const analyzePolicyJson = (policy: PolicyJson): PolicyAnalysis => {
   const attrs = new Set<string>();
   const state = { identity: false };
   for (const clause of policy.conditions) walk(clause.body, attrs, state);
+  const tagNames = new Set<string>();
+  const literalTags = collectTagNames(
+    policy.conditions.map((clause) => clause.body),
+    tagNames,
+  );
   const resourceAnchor = anchor(policy.resource);
   const resourceEntity = policy.resource.op === '==' ? entityOf(policy.resource) : null;
   if (resourceEntity && IDENTITY_TYPES.has(uidParts(resourceEntity).type)) state.identity = true;
@@ -194,6 +232,7 @@ export const analyzePolicyJson = (policy: PolicyJson): PolicyAnalysis => {
     resourceAttrs: attrs,
     resourceIdentity: state.identity,
     matcher: findMatcher(policy),
+    tagNames: literalTags ? tagNames : null,
   };
 };
 

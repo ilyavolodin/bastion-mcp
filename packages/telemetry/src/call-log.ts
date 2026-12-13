@@ -209,6 +209,9 @@ export class CallLogWriter {
           this.backoffInitialMs * 2 ** (this.failures - 1),
         );
         this.options.onSinkError?.(error, retryInMs);
+        // A row appended meanwhile may have armed the short flush timer: the backoff replaces it.
+        clearTimeout(this.timer);
+        this.timer = undefined;
         this.schedule(retryInMs);
         return;
       }

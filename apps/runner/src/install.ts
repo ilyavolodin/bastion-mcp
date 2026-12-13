@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { StartRequest } from '@bastion-mcp/sandbox/protocol';
+import { BIN_NAME, type StartRequest } from '@bastion-mcp/sandbox/protocol';
 
 /** Package installation (8.3 "Install"). Plans are pure data; execution goes through an injected runner. */
 
@@ -69,7 +69,9 @@ export const buildNpmPlan = (req: StartRequest, root: string = MCP_ROOT): Instal
   }
   return {
     files: [{ path: 'package.json', content: packageJson }],
-    commands: [{ command: 'npm', args: ['install', ...flags, `${req.identifier}@${req.version}`] }],
+    commands: [
+      { command: 'npm', args: ['install', ...flags, '--', `${req.identifier}@${req.version}`] },
+    ],
   };
 };
 
@@ -108,7 +110,7 @@ export const buildUvPlan = (req: StartRequest, root: string = MCP_ROOT): Install
       venvCmd,
       {
         command: 'uv',
-        args: ['pip', 'install', '--python', python, `${req.identifier}==${req.version}`],
+        args: ['pip', 'install', '--python', python, '--', `${req.identifier}==${req.version}`],
       },
     ],
   };
@@ -173,6 +175,17 @@ export const buildInstallPlan = (req: StartRequest, root: string = MCP_ROOT): In
 
 /** Picks the executable name from a package.json `bin` field (8.3: "resolve the binary from `bin`"). */
 export const resolveNpmBinName = (
+  packageJson: { name?: unknown; bin?: unknown },
+  identifier: string,
+  requested: string | undefined,
+): string => {
+  const name = pickNpmBin(packageJson, identifier, requested);
+  // A `bin` key is the package author's text and becomes a path under node_modules/.bin.
+  if (!BIN_NAME.test(name)) throw new InstallError(`package has an unusable bin name "${name}"`);
+  return name;
+};
+
+const pickNpmBin = (
   packageJson: { name?: unknown; bin?: unknown },
   identifier: string,
   requested: string | undefined,

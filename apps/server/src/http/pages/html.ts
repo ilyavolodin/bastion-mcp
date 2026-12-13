@@ -41,7 +41,7 @@ export const html = (strings: TemplateStringsArray, ...values: Child[]): SafeHtm
 /** Joins children (escaped) into one fragment. */
 export const fragment = (children: readonly Child[]): SafeHtml => new SafeHtml(render(children));
 
-/** Only `https:` (and loopback `http:`) absolute URLs may be used as image sources of third-party data. */
+/** Only `https:` absolute URLs may be used as image sources of third-party data. */
 export const safeImageUrl = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   try {

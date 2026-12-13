@@ -250,6 +250,17 @@ export const createAuthServices = async (infra: Infra): Promise<AuthServices> =>
     broker,
     secrets: infra.secretStore,
   });
+  // Other workers hear of a revocation on the bus and drop what they minted for that person.
+  unsubscribers.push(
+    infra.pubsub.subscribe(REDIS_CHANNELS.revoke, (message) => {
+      try {
+        const { principalId } = JSON.parse(message) as { principalId?: unknown };
+        if (typeof principalId === 'string') minted.forget(principalId);
+      } catch {
+        // not a revocation event
+      }
+    }),
+  );
   const secretResolver: SecretResolver = {
     async resolve(ref) {
       const record = await repos.secrets.get({
@@ -296,6 +307,7 @@ export const createAuthServices = async (infra: Infra): Promise<AuthServices> =>
           await stopInstances(action.principalId);
           return;
         case 'delete_upstream_tokens': {
+          minted.forget(action.principalId);
           const rows = await repos.upstreamTokens.listByPrincipal(action.principalId);
           for (const row of rows) {
             await infra.secretStore.delete({
@@ -312,7 +324,6 @@ export const createAuthServices = async (infra: Infra): Promise<AuthServices> =>
   };
 
   // --- SCIM -------------------------------------------------------------------------------------------------
-  const enabledConnections = (await repos.idpConnections.list()).filter((c) => c.enabled);
   const scim = new ScimService({
     store: scimStore,
     tokens: repos.scimTokens,
@@ -323,7 +334,10 @@ export const createAuthServices = async (infra: Infra): Promise<AuthServices> =>
     },
     baseUrl: config.publicUrl,
     logger: { error: (message, fields) => logger.error(fields ?? {}, message) },
-    connection: enabledConnections.length === 1 ? (enabledConnections[0] ?? null) : null,
+    connection: async () => {
+      const enabled = (await repos.idpConnections.list()).filter((c) => c.enabled);
+      return enabled.length === 1 ? (enabled[0] ?? null) : null;
+    },
   });
 
   return {
@@ -349,6 +363,7 @@ export const createAuthServices = async (infra: Infra): Promise<AuthServices> =>
     async close() {
       for (const t of timers) clearInterval(t);
       for (const off of unsubscribers) off();
+      await broker.close();
       await verifier.flushLastUsed().catch(() => undefined);
     },
   };

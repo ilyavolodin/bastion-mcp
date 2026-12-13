@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { api, fetchAll } from '../client';
+import * as React from 'react';
+import { api, fetchAll, fetchPages } from '../client';
 import { POLL_SANDBOXES_MS, STALE_LOOKUP_MS } from '../timing';
 import {
   BUCKET_MS,
@@ -56,7 +57,7 @@ export const useCalls = (filters: CallFilters) => {
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) =>
       api.get('/calls', {
-        query: { ...callsQuery(scoped), limit: 50, cursor: pageParam },
+        query: { ...callsQuery(scoped, Date.now()), limit: 50, cursor: pageParam },
         signal,
       }),
     getNextPageParam: (last) => last.nextCursor,
@@ -81,6 +82,7 @@ export type StatsScope = {
   installationId?: string;
 };
 type StatsArgs = { range: StatsRange } & StatsScope;
+type SeriesArgs = StatsArgs & { filters?: Omit<CallFilters, 'range'> };
 
 /** Pages of call rows a rows-based series reads (the rollups cannot filter by person or installation). */
 const CALL_ROWS_PAGES = 10;
@@ -97,7 +99,7 @@ const windowOf = (range: StatsRange) => {
  * Calls over time with a trend. The rollups cannot filter by installation or person, so those views are built from
  * call rows; org and team views come from `GET /stats/calls?groupBy=outcome`.
  */
-export const useCallSeries = (args: StatsArgs) => {
+export const useCallSeries = (args: SeriesArgs) => {
   const viewer = useViewer();
   return useQuery<CallSeries>({
     queryKey: [...keys.stats, 'calls', 'time', args, viewer?.id],
@@ -105,35 +107,27 @@ export const useCallSeries = (args: StatsArgs) => {
     queryFn: async ({ signal }) => {
       const w = windowOf(args.range);
       const window = { from: w.from, to: w.to, step: w.step };
-      const rowsBased = args.scope === 'me' || args.installationId;
+      const chosen = args.filters ?? {};
+      const installationId = chosen.installationId ?? args.installationId;
+      const rowsBased = args.scope === 'me' || installationId || chosen.item || chosen.outcome;
       if (rowsBased && viewer) {
-        const filters = scopedFilters(
-          viewer,
-          args.scope === 'me'
-            ? {
-                user: viewer.id,
-                ...(args.installationId ? { installationId: args.installationId } : {}),
-              }
-            : { ...(args.installationId ? { installationId: args.installationId } : {}) },
-        );
-        const rows = await fetchAll(
+        const filters = scopedFilters(viewer, {
+          ...chosen,
+          ...(installationId ? { installationId } : {}),
+          ...(args.scope === 'me' && !chosen.user && !chosen.team ? { user: viewer.id } : {}),
+        });
+        const rows = await fetchPages(
           '/calls',
-          {
-            ...callsQuery(
-              {
-                ...filters,
-                range: args.range === '1h' || args.range === '7d' ? args.range : '24h',
-              },
-              w.to,
-            ),
-          },
+          { ...callsQuery(filters, w.to), from: new Date(w.from).toISOString() },
           CALL_ROWS_PAGES,
           signal,
         );
-        return seriesFromCalls(rows, window);
+        return seriesFromCalls(rows.items, window, rows.complete);
       }
-      const team = args.scope === 'team' ? args.teamId : undefined;
-      const person = args.scope === 'person' ? args.userId : undefined;
+      // A chosen person or team takes the place of the scope's own.
+      const chose = chosen.user || chosen.team;
+      const team = chose ? chosen.team : args.scope === 'team' ? args.teamId : undefined;
+      const person = chose ? chosen.user : args.scope === 'person' ? args.userId : undefined;
       const stats = await api.get('/stats/calls', {
         query: {
           groupBy: 'outcome',
@@ -184,7 +178,8 @@ export const useCallTotals = (args: StatsArgs, groupBy: 'installation' | 'item' 
 export const useLatency = (args: StatsArgs, enabled = true) =>
   useQuery({
     enabled,
-    queryKey: [...keys.stats, 'latency', args],
+    // The requests carry the range only: the scope would fetch the same answer again.
+    queryKey: [...keys.stats, 'latency', args.range],
     queryFn: ({ signal }) =>
       api.get('/stats/latency', { query: rangeQuery(args.range), signal }).then(latencyPoints),
   });
@@ -192,7 +187,7 @@ export const useLatency = (args: StatsArgs, enabled = true) =>
 export const useSandboxStats = (args: StatsArgs, enabled = true) =>
   useQuery({
     enabled,
-    queryKey: [...keys.stats, 'sandboxes', args],
+    queryKey: [...keys.stats, 'sandboxes', args.range],
     queryFn: ({ signal }) =>
       api.get('/stats/sandboxes', { query: rangeQuery(args.range), signal }).then(sandboxSeries),
   });
@@ -218,16 +213,23 @@ export const useGuardStats = (args: { range: StatsRange }) =>
 
 export const useFindings = (range: StatsRange) => {
   const names = useNames();
+  const users = names.data?.users;
+  const installations = names.data?.installations;
   return useQuery({
-    queryKey: [...keys.stats, 'findings', range, names.data ? 'named' : 'bare'],
-    queryFn: async ({ signal }) => {
-      const { from, to } = rangeWindow(range);
-      const rows = await fetchAll('/security/findings', { from, to }, FINDINGS_PAGES, signal);
-      return findingViews(rows, {
-        users: names.data?.users ?? new Map(),
-        installations: names.data?.installations ?? new Map(),
-      });
+    queryKey: [...keys.stats, 'findings', range],
+    queryFn: ({ signal }) => {
+      const { from, to } = rangeWindow(range, Date.now());
+      return fetchAll('/security/findings', { from, to }, FINDINGS_PAGES, signal);
     },
+    // Names are joined on the way out, so their arrival does not read the findings again.
+    select: React.useCallback(
+      (rows: Awaited<ReturnType<typeof fetchAll<'/security/findings'>>>) =>
+        findingViews(rows, {
+          users: users ?? new Map(),
+          installations: installations ?? new Map(),
+        }),
+      [users, installations],
+    ),
   });
 };
 

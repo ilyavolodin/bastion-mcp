@@ -30,7 +30,7 @@ const syncRegistrySource = async (
   ctx: TaskContext,
   source: RegistrySource,
   options: { full?: boolean } = {},
-) => syncSource(source, syncDeps(ctx) as never, options);
+) => syncSource(source, syncDeps(ctx), options);
 
 /** Every minute: syncs each enabled source whose interval elapsed since its last attempt (11.6). */
 export const registrySyncDue: TaskFn = async (ctx) => {

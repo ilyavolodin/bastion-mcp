@@ -54,6 +54,9 @@ export const ORG_SETTING_DEFAULTS: OrgSettings = {
   endpoints: { toolWarnThreshold: 40 },
 };
 
-/** Merges stored top-level keys over the defaults, validating each stored value. */
+/** Merges stored top-level keys over the defaults, validating each stored value. An absent value keeps the default. */
 export const resolveOrgSettings = (stored: Partial<Record<OrgSettingKey, unknown>>): OrgSettings =>
-  orgSettingsSchema.parse({ ...ORG_SETTING_DEFAULTS, ...stored });
+  orgSettingsSchema.parse({
+    ...ORG_SETTING_DEFAULTS,
+    ...Object.fromEntries(Object.entries(stored).filter(([, value]) => value !== undefined)),
+  });

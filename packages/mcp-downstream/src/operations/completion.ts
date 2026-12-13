@@ -24,7 +24,7 @@ export const createCompletion = (deps: OperationDeps): Operation => ({
       if (!route) throw new UnknownItemError('prompt', ref.name);
       installationId = route.installationId;
       upstreamRef = { ...ref, name: route.upstreamName };
-      resource = { type: 'Prompt', name: ref.name };
+      resource = { type: 'Prompt', name: route.upstreamName };
     } else if (ref.type === 'ref/resource' && typeof ref.uri === 'string') {
       const template = ctx.endpoint.uriIndex.templates.find((t) => t.advertised === ref.uri);
       if (template) {
@@ -39,13 +39,13 @@ export const createCompletion = (deps: OperationDeps): Operation => ({
         installationId = resolved.target.installationId;
         upstreamRef = { ...ref, uri: resolved.target.upstreamUri };
       }
-      resource = { type: 'Resource', uri: ref.uri };
+      resource = { type: 'Resource', uri: String(upstreamRef.uri) };
     } else {
       throw new InvalidParamsError('unsupported ref');
     }
     const installation = ctx.resolved.installations.get(installationId);
     if (!installation) throw new UnknownItemError('prompt', String(ref.name ?? ref.uri));
-    const itemName = resource.type === 'Prompt' ? resource.name : resource.uri;
+    const itemName = String(resource.type === 'Prompt' ? ref.name : ref.uri);
     return runRoutedOperation(
       deps,
       ctx,
@@ -81,6 +81,7 @@ export const createCompletion = (deps: OperationDeps): Operation => ({
             downstreamName: record.itemName,
           }),
         });
+        record.noteUpstream(outcome);
         if (outcome.kind !== 'complete')
           throw new InvalidParamsError('completion cannot ask for input');
         const result = isRecord(outcome.result) ? outcome.result : {};

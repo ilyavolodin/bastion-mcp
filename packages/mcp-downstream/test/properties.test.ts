@@ -26,7 +26,7 @@ describe('22.1 requestState tamper rejection (property)', () => {
         name: TOOL,
         args: { text: 'x' },
       },
-      { now: Math.floor(Date.now() / 1000) },
+      { nowSeconds: Math.floor(Date.now() / 1000) },
     );
     await fc.assert(
       fc.asyncProperty(
@@ -75,7 +75,7 @@ describe('22.1 requestState tamper rejection (property)', () => {
         name: TOOL,
         args: { text: 'x' },
       },
-      { now: Math.floor(Date.now() / 1000) },
+      { nowSeconds: Math.floor(Date.now() / 1000) },
     );
     const out = await ops.run(
       'tools/call',

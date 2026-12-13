@@ -240,7 +240,8 @@ export const createRouterRepository = <L = Record<string, unknown>>(
         orderBy: { id: 'asc' },
       });
       const rank = (r: { ownerType: string }): number => (r.ownerType === 'team' ? 1 : 0);
-      rows.sort((a, b) => rank(a) - rank(b) || (a.id < b.id ? -1 : 1));
+      const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+      rows.sort((a, b) => rank(a) - rank(b) || byText(a.ownerId, b.ownerId) || byText(a.id, b.id));
       return mapRows(rows, principal);
     },
 

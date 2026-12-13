@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { type Clock, SandboxStartFailedError, systemClock } from '@bastion-mcp/core';
 import { HttpRunnerClient, parseRunnerAddress } from '../runner-client';
+import { sleep } from '../sleep';
 import { SANDBOX_TIMEOUTS_MS } from '../timeouts';
 import type {
   IsolationLevel,
@@ -43,19 +44,6 @@ export type KubernetesDriverOptions = {
   claimTimeoutMs?: number;
   runnerReadyTimeoutMs?: number;
 };
-
-const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
-  new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
-  });
 
 /** Production driver on the agent-sandbox project (8.4). Isolation comes from the pool's RuntimeClass. */
 export class KubernetesDriver implements SandboxDriver {

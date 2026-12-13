@@ -2,6 +2,7 @@ import {
   CATALOG_KINDS,
   CATALOG_STATUSES,
   CATALOG_VERSION_STATUSES,
+  canonicalDigest,
   DRIFT_POLICIES,
   FILE_CLASSIFICATIONS,
   FILE_MODES,
@@ -147,6 +148,17 @@ export type CatalogVersionView = {
   createdAt: Date;
   publishedAt: Date | null;
 };
+
+/** A digest per named field, for audit diffs that must not repeat the values. */
+const digestsOf = (view: object, keys: readonly string[]): Record<string, string> =>
+  Object.fromEntries(
+    keys.map((key) => [
+      key,
+      canonicalDigest((view as Record<string, unknown>)[key] ?? null)
+        .toString('hex')
+        .slice(0, 16),
+    ]),
+  );
 
 export const toVersionView = (row: CatalogVersion): CatalogVersionView => ({
   id: row.id,
@@ -606,13 +618,20 @@ export const createCatalogVersionRepository = (
         if (patch.changelog !== undefined) data.changelog = patch.changelog;
         if (patch.runtime !== undefined)
           data.runtime = toJson(versionRuntimeSchema.parse(patch.runtime));
-        const row = await tx.catalogVersion.update({ where: { id }, data });
+        // The status is part of the write: a publish may have committed since the read above.
+        const res = await tx.catalogVersion.updateMany({ where: { id, status: 'draft' }, data });
+        if (res.count !== 1) throw new ConflictError('published versions are immutable', { id });
+        const row = await tx.catalogVersion.findUniqueOrThrow({ where: { id } });
         unit.bump('catalog', current.entryId);
         unit.audit(audit, {
           action: 'catalog.version.update',
           targetType: 'catalog_version',
           targetId: id,
-          diff: { before: { keys: Object.keys(data) }, after: { keys: Object.keys(data) } },
+          // Digests show which values really changed without copying specs into the audit log.
+          diff: {
+            before: digestsOf(toVersionView(current), Object.keys(data)),
+            after: digestsOf(row, Object.keys(data)),
+          },
         });
         return toVersionView(row);
       });
@@ -687,7 +706,10 @@ export const createCatalogVersionRepository = (
             used,
           });
         }
-        await tx.catalogVersion.delete({ where: { id } });
+        const res = await tx.catalogVersion.deleteMany({ where: { id, status: 'draft' } });
+        if (res.count !== 1) {
+          throw new ConflictError('only unused draft versions can be deleted', { id });
+        }
         unit.bump('catalog', current.entryId);
         unit.audit(audit, {
           action: 'catalog.version.delete',

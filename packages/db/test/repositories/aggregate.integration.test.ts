@@ -34,20 +34,25 @@ describe.skipIf(!dbEnabled())('5.3 repository wiring', () => {
     }
 
     const secrets = createSecretRepository(h.db.prisma);
+    const put: SecretCodec['put'] = async (key) => {
+      const written = await secrets.put({
+        id: newId(),
+        scope: key.scope,
+        ownerId: key.ownerId,
+        name: key.name,
+        version: 1,
+        ciphertext: Buffer.from(key.plaintext),
+        iv: randomBytes(12),
+        authTag: randomBytes(16),
+        wrappedDek: randomBytes(48),
+        kekRef: 'k',
+      });
+      if (!written) throw new Error('conflict');
+      return written;
+    };
     const vault: SecretCodec = {
-      put: async (key) =>
-        secrets.put({
-          id: newId(),
-          scope: key.scope,
-          ownerId: key.ownerId,
-          name: key.name,
-          version: 1,
-          ciphertext: Buffer.from(key.plaintext),
-          iv: randomBytes(12),
-          authTag: randomBytes(16),
-          wrappedDek: randomBytes(48),
-          kekRef: 'k',
-        }),
+      put,
+      create: put,
       reveal: async (key: SecretKey) => {
         const rec = await secrets.get(key);
         if (!rec) throw new Error('missing');

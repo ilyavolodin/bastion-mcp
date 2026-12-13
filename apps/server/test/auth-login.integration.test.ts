@@ -68,6 +68,18 @@ describe.skipIf(!haveDocker())('9.1 / 9.2 browser login', () => {
       expect(b.cookie(SESSION_COOKIE)).toBeUndefined();
     });
 
+    it('HIGH-11 a JSON password sign-in needs the CSRF header too', async () => {
+      const b = h.browser();
+      await b.request(`${PUBLIC_ORIGIN}/auth/login`);
+      const res = await b.request(`${PUBLIC_ORIGIN}/auth/local`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD }),
+      });
+      expect(res.status).toBe(403);
+      expect(b.cookie(SESSION_COOKIE)).toBeUndefined();
+    });
+
     it('9.2 logout needs the double-submit header and destroys the session', async () => {
       const b = h.browser();
       const page = await b.request(`${PUBLIC_ORIGIN}/auth/login`);
@@ -157,9 +169,11 @@ describe.skipIf(!haveDocker())('9.1 / 9.2 browser login', () => {
       const page = await b.request(`${PUBLIC_ORIGIN}/auth/login`);
       // a single IdP connection: straight to the IdP
       expect(page.status).toBe(302);
+      const token = 'j'.repeat(43);
+      b.jar.set('bastion_csrf', token);
       const res = await b.request(`${PUBLIC_ORIGIN}/auth/local`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-bastion-csrf': token },
         body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD }),
       });
       expect(res.status).toBe(403);

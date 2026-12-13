@@ -49,6 +49,15 @@ export class IdempotencyStore {
     return parsed;
   }
 
+  /** Marks the key as being worked on; false when another request holds it. Expires if never released. */
+  claim(principalId: string, key: string): Promise<boolean> {
+    return this.redis.setIfAbsent(`${redisKeys.idempotency(principalId, key)}:lock`, '1', 60);
+  }
+
+  async release(principalId: string, key: string): Promise<void> {
+    await this.redis.del(`${redisKeys.idempotency(principalId, key)}:lock`);
+  }
+
   async save(principalId: string, key: string, response: StoredResponse): Promise<void> {
     await this.redis.set(
       redisKeys.idempotency(principalId, key),

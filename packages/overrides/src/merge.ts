@@ -3,6 +3,8 @@
  * `inputSchemaPatch` lists concatenate, catalog first. Every operation here is associative and has
  * the empty document (or empty item override) as its identity.
  */
+import { omitUndefined } from '@bastion-mcp/core';
+import { hasAdded, mergedAdded } from './added';
 import type {
   AnnotationsOverride,
   MessagesTransform,
@@ -49,11 +51,8 @@ const concat = <T>(a: T[] | undefined, b: T[] | undefined): T[] | undefined =>
   mergeWith(a, b, (x, y) => [...x, ...y]);
 
 /** Builds an object keeping only defined entries (required by exactOptionalPropertyTypes). */
-const compact = <T extends object>(entries: { [K in keyof T]-?: T[K] | undefined }): T => {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(entries)) if (value !== undefined) out[key] = value;
-  return out as T;
-};
+const compact = <T extends object>(entries: { [K in keyof T]-?: T[K] | undefined }): T =>
+  omitUndefined(entries as Record<string, unknown>) as T;
 
 const mergeOutputTransform = (a: OutputTransform, b: OutputTransform): OutputTransform =>
   compact<OutputTransform>({
@@ -138,7 +137,12 @@ export const mergeResourceTemplateOverride = (
 const mergeItems = <T>(a: Rec<T>, b: Rec<T>, fn: (x: T, y: T) => T): Rec<T> =>
   mergeRecordDeep(a, b, fn) ?? {};
 
-/** Installation (`b`) over catalog (`a`), field by field; neither input is modified. */
+/**
+ * Installation (`b`) over catalog (`a`), field by field; neither input is modified.
+ *
+ * Exact and glob keys of both layers end up in one record, so this does not order an installation glob over a
+ * catalog exact key: to resolve one item across layers, use `resolve.ts`.
+ */
 export const mergeLayers = (
   catalogDoc: OverridesDocument,
   installationDoc: OverridesDocument,
@@ -158,5 +162,7 @@ export const mergeLayers = (
   if (uriPrefix !== undefined) out.uriPrefix = uriPrefix;
   const instructions = pick(catalogDoc.instructions, installationDoc.instructions);
   if (instructions !== undefined) out.instructions = instructions;
+  const added = mergedAdded({ catalog: catalogDoc, installation: installationDoc });
+  if (hasAdded(added)) out.added = added;
   return out;
 };

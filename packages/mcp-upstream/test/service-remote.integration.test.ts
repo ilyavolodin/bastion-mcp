@@ -326,7 +326,7 @@ describe.skipIf(!dockerAvailable())(
           name: 'ask',
           args: { q: 'name?' },
         },
-        { now: Math.floor(Date.now() / 1000) - 3600, upstreamState: 'upstream-state-1' },
+        { nowSeconds: Math.floor(Date.now() / 1000) - 3600, upstreamState: 'upstream-state-1' },
       );
       await expect(
         a.runtime.service.retry({
@@ -483,6 +483,28 @@ describe.skipIf(!dockerAvailable())(
       });
       expect(text(done)).toBe('hello Grace');
       expect(await redis.keys('cont:*')).toEqual([]);
+    });
+
+    it('HIGH-26 a second round of server requests resumes across workers', async () => {
+      const w = world();
+      const inst = w.installations.add(legacyInstallation());
+      const a = await worker(w, 'w1');
+      const b = await worker(w, 'w22');
+      const params = { name: 'ask', arguments: { q: 'who?', again: true } };
+      const retry = (requestState: string, name: string) =>
+        b.runtime.service.retry({
+          installationId: inst.installationId,
+          method: 'tools/call',
+          params,
+          inputResponses: { b0: { action: 'accept', content: { name } } },
+          requestState,
+          ctx: ctxOf({ installationId: inst.installationId, endpointId: 'ep-1' }),
+        });
+      const first = await run(a, inst, 'tools/call', params);
+      if (first.kind !== 'input_required') throw new Error('expected input_required');
+      const second = await retry(first.requestState, 'Ada');
+      if (second.kind !== 'input_required') throw new Error('expected input_required again');
+      expect(text(await retry(second.requestState, 'Grace'))).toBe('hello Grace');
     });
 
     it('6.5 more server requests on the same continuation produce another input_required and the final retry completes', async () => {

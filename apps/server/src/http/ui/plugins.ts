@@ -1,4 +1,5 @@
 /** Plugin distribution (25.5): the git smart-HTTP channel and the HTTPS manifest and archives under `/plugins/*`. */
+
 import { AuthenticationError, InsufficientScopeError, type Principal } from '@bastion-mcp/auth';
 import {
   createPluginsHandler,
@@ -12,6 +13,7 @@ import { marketplaceVisibleTo } from '../../adapters/plugin-access';
 import { createPluginServices } from '../../adapters/plugin-services';
 import type { AuthServices } from '../../contracts';
 import type { Infra } from '../../infra';
+import { hijack } from './util';
 
 export type PluginRoutesDeps = { infra: Infra; auth: AuthServices };
 
@@ -75,7 +77,7 @@ export const registerPluginRoutes = async (
     scope.removeAllContentTypeParsers();
     scope.addContentTypeParser('*', (_req, _payload, done) => done(null));
     const serve = async (req: FastifyRequest, reply: FastifyReply) => {
-      reply.hijack();
+      hijack(reply);
       listener(req.raw, reply.raw);
     };
     scope.all('/plugins/*', serve);

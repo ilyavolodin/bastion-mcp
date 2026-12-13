@@ -30,11 +30,14 @@ export type OperationContext = {
   amounts?: Partial<Record<Metric, number>>;
 };
 
+const MAX_CACHED_GLOBS = 1000;
 const globCache = new Map<string, (input: string) => boolean>();
 const globMatcher = (glob: string): ((input: string) => boolean) => {
   let matcher = globCache.get(glob);
   if (!matcher) {
     matcher = picomatch(glob, { dot: true });
+    // Rules change over a process's life: the oldest pattern makes room.
+    if (globCache.size >= MAX_CACHED_GLOBS) globCache.delete(globCache.keys().next().value ?? '');
     globCache.set(glob, matcher);
   }
   return matcher;

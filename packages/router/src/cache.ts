@@ -47,7 +47,10 @@ const matches = (endpoint: EffectiveEndpoint, event: ConfigEvent): boolean => {
 
 export class EndpointCache {
   private readonly slots = new Map<string, Slot>();
-  private readonly inflight = new Map<string, Promise<EffectiveEndpoint>>();
+  private readonly inflight = new Map<
+    string,
+    { generation: number; run: Promise<EffectiveEndpoint> }
+  >();
   private generation = 0;
   private readonly maxEntries: number;
   private readonly ttlMs: number;
@@ -87,7 +90,8 @@ export class EndpointCache {
     if (hit) return Promise.resolve(hit);
     const k = keyOf(key);
     const pending = this.inflight.get(k);
-    if (pending) return pending;
+    // A compile that started before an invalidation may be stale: it is not handed to later callers.
+    if (pending && pending.generation === this.generation) return pending.run;
     const generation = this.generation;
     const started = performance.now();
     const run = (async () => {
@@ -98,10 +102,10 @@ export class EndpointCache {
         if (generation === this.generation) this.set(k, endpoint);
         return endpoint;
       } finally {
-        this.inflight.delete(k);
+        if (this.inflight.get(k)?.generation === generation) this.inflight.delete(k);
       }
     })();
-    this.inflight.set(k, run);
+    this.inflight.set(k, { generation, run });
     return run;
   }
 

@@ -21,9 +21,13 @@ import { DecisionsCard } from './decisions-card';
 
 const BAR_COLORS = ['var(--tangerine)', 'var(--sky)', 'var(--teal)'];
 
+/** What the meter shows: what is left or in use, never below zero even when usage overshot the limit. */
+export const quotaNow = (q: QuotaView): number =>
+  q.mode === 'left' ? Math.max(0, q.limit - q.used) : q.used;
+
 export const quotaText = (q: QuotaView): string =>
   q.mode === 'left'
-    ? `${formatNumber(q.limit - q.used)} left of ${formatNumber(q.limit)}`
+    ? `${formatNumber(quotaNow(q))} left of ${formatNumber(q.limit)}`
     : `${formatNumber(q.used)} of ${formatNumber(q.limit)} in use`;
 
 function SetupBanner() {
@@ -72,10 +76,7 @@ function QuotasCard() {
       <QueryBoundary query={q} label="Loading quotas">
         {(items) =>
           items.map((quota, i) => {
-            const pct = percent(
-              quota.mode === 'left' ? quota.limit - quota.used : quota.used,
-              quota.limit,
-            );
+            const pct = percent(quotaNow(quota), quota.limit);
             return (
               <div key={quota.id} className="flex flex-col gap-1.5">
                 <div className="flex items-baseline gap-2">
@@ -87,7 +88,7 @@ function QuotasCard() {
                   aria-label={quota.name}
                   aria-valuemin={0}
                   aria-valuemax={quota.limit}
-                  aria-valuenow={quota.mode === 'left' ? quota.limit - quota.used : quota.used}
+                  aria-valuenow={Math.min(quotaNow(quota), quota.limit)}
                   className="h-2.5 overflow-hidden rounded-sm bg-sunken"
                 >
                   <div
@@ -111,6 +112,7 @@ function WeekCard() {
   return (
     <ChartCard
       title="Your last 7 days"
+      partial={q.data?.partial}
       table={{
         columns: ['Day', 'Calls'],
         rows: buckets.map((b) => [dayLabel(b.t), b.calls]),
@@ -239,7 +241,7 @@ export function HomePage() {
           query={installations}
           label="Loading servers"
           skeleton={<CardsSkeleton count={4} className="h-[150px]" />}
-          isEmpty={(d) => d.length === 0}
+          isEmpty={(d) => d.every((i) => i.hidden)}
           empty={
             <EmptyState
               icon={<Server />}

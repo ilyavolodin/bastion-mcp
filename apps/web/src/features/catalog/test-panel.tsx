@@ -15,6 +15,7 @@ import { StatusPill } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { safeHref } from '@/lib/safe-url';
 import { type SpecDraft, secretFieldsOf, secretNamesOf } from './draft';
 
 type Step = VersionTestRun['steps'][number];
@@ -162,7 +163,7 @@ export function TestPanel({
         ),
       );
       startedHere.current = true;
-      await run.mutateAsync({ variables });
+      await run.mutateAsync({ variables, versionId: id });
     } finally {
       setStarting(false);
     }
@@ -286,7 +287,7 @@ export function TestPanel({
                   behind it.
                 </p>
                 <Button asChild variant="primary" size="sm" className="mt-2">
-                  <a href={connectUrl}>Connect your account</a>
+                  <a href={safeHref(connectUrl)}>Connect your account</a>
                 </Button>
                 <p className="m-0 mt-2 text-muted">
                   You come back here and the test runs again once you have signed in.

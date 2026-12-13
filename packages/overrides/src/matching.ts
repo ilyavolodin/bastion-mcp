@@ -10,11 +10,14 @@ const GLOB_CHARS = /[*?[\]]/;
 /** Braces are never glob syntax: `{owner}` in a URI template is literal text. */
 export const isGlobKey = (key: string): boolean => GLOB_CHARS.test(key);
 
+const MAX_CACHED_MATCHERS = 1000;
 const matchers = new Map<string, (subject: string) => boolean>();
 const matcherFor = (pattern: string): ((subject: string) => boolean) => {
   let fn = matchers.get(pattern);
   if (!fn) {
     fn = picomatch(pattern, { nobrace: true, noext: true, nonegate: true, dot: true });
+    // Documents change over a process's life: the oldest pattern makes room.
+    if (matchers.size >= MAX_CACHED_MATCHERS) matchers.delete(matchers.keys().next().value ?? '');
     matchers.set(pattern, fn);
   }
   return fn;

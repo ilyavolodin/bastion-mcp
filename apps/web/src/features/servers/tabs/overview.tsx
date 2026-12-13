@@ -102,6 +102,7 @@ export function OverviewTab({
       <div className="flex min-w-0 flex-col gap-6">
         <ChartCard
           title="Last 24 hours"
+          partial={series.data?.partial}
           legend={
             <Legend
               items={[

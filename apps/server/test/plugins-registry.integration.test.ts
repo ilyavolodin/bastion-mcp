@@ -544,6 +544,68 @@ describe.skipIf(!haveDocker())(
         expect(versions).toHaveLength(2);
         expect(versions.every((v) => v.status === 'draft')).toBe(true);
       });
+
+      it('H9 an import that fails halfway is completed by the next sync of the same commit', async () => {
+        const repo = join(gitDir, 'flaky-repo');
+        mkdirSync(repo, { recursive: true });
+        const skill = (text: string) =>
+          writeFileSync(
+            join(repo, 'SKILL.md'),
+            `---\nname: flaky-skill\ndescription: ${text}\n---\nRun it.\n`,
+          );
+        const git = (...args: string[]) =>
+          execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+            cwd: repo,
+            stdio: 'pipe',
+          });
+        skill('one');
+        git('init', '-q', '-b', 'main');
+        git('add', '.');
+        git('commit', '-q', '-m', 'one');
+        const source = await infra.repos.pluginSources.create({
+          name: 'flaky',
+          gitUrl: repo,
+          ref: 'main',
+        });
+        const ports = createPluginApiPorts(infra);
+        const { prisma } = infra.db;
+        await prisma.$executeRawUnsafe(
+          `CREATE OR REPLACE FUNCTION h9_fail() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$ LANGUAGE plpgsql`,
+        );
+        const failingSync = async () => {
+          await prisma.$executeRawUnsafe(
+            'CREATE TRIGGER h9 BEFORE INSERT ON catalog_files FOR EACH ROW EXECUTE FUNCTION h9_fail()',
+          );
+          try {
+            const failed = await ports.syncSource(source.id);
+            expect(failed.errors).toHaveLength(1);
+          } finally {
+            await prisma.$executeRawUnsafe('DROP TRIGGER h9 ON catalog_files');
+          }
+        };
+        const versionsOfSource = async () => {
+          const entries = await prisma.catalogEntry.findMany({
+            where: { source: { path: ['pluginSourceId'], equals: source.id } },
+          });
+          expect(entries.length).toBeLessThanOrEqual(1);
+          return prisma.catalogVersion.findMany({
+            where: { entryId: { in: entries.map((e) => e.id) } },
+            include: { catalogFiles: true },
+          });
+        };
+
+        await failingSync();
+        expect((await ports.syncSource(source.id)).errors).toEqual([]);
+        let versions = await versionsOfSource();
+        expect(versions.map((v) => v.catalogFiles.length)).toEqual([1]);
+
+        skill('two');
+        git('commit', '-qam', 'two');
+        await failingSync();
+        expect(await ports.syncSource(source.id)).toEqual({ imported: 0, updated: 1, errors: [] });
+        versions = await versionsOfSource();
+        expect(versions.map((v) => v.catalogFiles.length)).toEqual([1, 1]);
+      });
     });
 
     // --- 7.1 / 25.8 catalog route ------------------------------------------------------------------------------------

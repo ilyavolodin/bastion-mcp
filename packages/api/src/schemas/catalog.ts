@@ -126,7 +126,12 @@ export const approveBodySchema = optionalBody(
   }),
 );
 
-const importBodySchema = z.discriminatedUnion('kind', [
+const httpsUrl = z
+  .string()
+  .url()
+  .refine((u) => u.startsWith('https://'), 'must be an https URL');
+
+export const importBodySchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('server_json'),
     serverJson: z.union([z.string(), z.record(z.string(), z.unknown())]),
@@ -144,7 +149,7 @@ const importBodySchema = z.discriminatedUnion('kind', [
     version: z.string().min(1),
   }),
   z.object({ kind: z.literal('zip'), contentBase64: z.string().min(1) }),
-  z.object({ kind: z.literal('git'), url: z.string().url(), ref: z.string().min(1).optional() }),
+  z.object({ kind: z.literal('git'), url: httpsUrl, ref: z.string().min(1).optional() }),
 ]);
 export type ImportBody = z.infer<typeof importBodySchema>;
 
@@ -169,11 +174,6 @@ export const fileParams = z.object({
 
 export const versionParams = z.object({ id: z.string().min(1), vid: z.string().min(1) });
 export const slugParams = z.object({ slug: z.string().min(1).max(128) });
-
-const httpsUrl = z
-  .string()
-  .url()
-  .refine((u) => u.startsWith('https://'), 'must be an https URL');
 
 export const pluginSourceCreateSchema = z.object({
   name: nameSchema,

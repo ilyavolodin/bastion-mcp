@@ -164,7 +164,12 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
     opts: AnyOptions = {},
   ): Promise<ApiResponse<unknown>> => {
     const url = `${base}${fill(template, opts.path)}${queryString(opts.query)}`;
-    const headers: Record<string, string> = { accept: 'application/json', ...options.headers };
+    // Header names are case-insensitive: two spellings of one name would be joined into a single broken value.
+    const headers: Record<string, string> = { accept: 'application/json' };
+    const assign = (more: Record<string, string> | undefined) => {
+      for (const [name, value] of Object.entries(more ?? {})) headers[name.toLowerCase()] = value;
+    };
+    assign(options.headers);
     const token = resolveValue(options.token);
     if (token) headers.authorization = `Bearer ${token}`;
     if (method !== 'get') {
@@ -178,7 +183,7 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
       body = JSON.stringify(opts.body);
       headers['content-type'] = 'application/json';
     }
-    Object.assign(headers, opts.headers);
+    assign(opts.headers);
     const response = await doFetch(url, {
       method: method.toUpperCase(),
       headers,
@@ -192,7 +197,8 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
       try {
         parsed = JSON.parse(text);
       } catch {
-        parsed = undefined;
+        // A successful answer that is not JSON (a CSV or YAML export) is the data itself.
+        parsed = response.ok ? text : undefined;
       }
     }
     if (!response.ok) {

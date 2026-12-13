@@ -51,15 +51,22 @@ export class CachingKmsProvider implements KmsProvider {
       this.entries.set(id, hit);
       return Buffer.from(hit.dek);
     }
-    this.entries.delete(id);
+    this.drop(id);
     const dek = await this.inner.unwrap(wrapped, kekRef, signal);
+    // A concurrent miss may have filled the slot while the KMS answered.
+    this.drop(id);
     this.entries.set(id, { dek: Buffer.from(dek), expiresAt: now + this.ttlMs });
     while (this.entries.size > this.maxKeys) {
       const oldest = this.entries.keys().next();
       if (oldest.done) break;
-      this.entries.delete(oldest.value);
+      this.drop(oldest.value);
     }
     return dek;
+  }
+
+  private drop(id: string): void {
+    this.entries.get(id)?.dek.fill(0);
+    this.entries.delete(id);
   }
 
   clear(): void {

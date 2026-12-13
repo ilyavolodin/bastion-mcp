@@ -100,7 +100,7 @@ export function DiffView({
         <Pane
           key={side}
           label={side === 'left' ? leftLabel : rightLabel}
-          tone={side === 'left' ? 'plain' : 'accent'}
+          tone={side === 'left' ? 'plain' : tone === 'danger' ? 'danger' : 'accent'}
         >
           <pre className="m-0 overflow-x-auto font-mono text-[12px] leading-[20px]">
             {rows.map((r, i) => {

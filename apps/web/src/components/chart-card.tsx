@@ -17,6 +17,7 @@ export function ChartCard({
   children,
   className,
   interactive,
+  partial,
 }: {
   title: string;
   legend?: React.ReactNode;
@@ -25,6 +26,8 @@ export function ChartCard({
   className?: string;
   /** The content has focusable children (links): expose it as a group instead of a single image. */
   interactive?: boolean;
+  /** The values cover only part of what was asked for. */
+  partial?: boolean;
 }) {
   const [asTable, setAsTable] = React.useState(false);
   const uid = React.useId();
@@ -50,6 +53,11 @@ export function ChartCard({
           </>
         }
       />
+      {partial ? (
+        <p className="m-0 text-caption text-muted">
+          Partial data: there are more calls than this view reads.
+        </p>
+      ) : null}
       {asTable ? (
         <div className="max-h-[320px] overflow-auto">
           <table className="w-full border-collapse text-left text-body-sm">

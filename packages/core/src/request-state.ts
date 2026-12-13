@@ -57,7 +57,8 @@ export const wrapRequestState = (
   ring: Keyring,
   binding: RequestStateBinding,
   options: {
-    now: number;
+    /** Unix time in seconds (`Clock.now()` is in milliseconds). */
+    nowSeconds: number;
     upstreamState?: string;
     continuationId?: string;
     ownerWorkerId?: string;
@@ -71,7 +72,7 @@ export const wrapRequestState = (
     m: binding.method,
     n: sha256Hex(binding.name),
     a: canonicalDigest(binding.args).toString('hex'),
-    exp: options.now + REQUEST_STATE_TTL_SECONDS,
+    exp: options.nowSeconds + REQUEST_STATE_TTL_SECONDS,
     ...(options.upstreamState === undefined ? {} : { u: options.upstreamState }),
     ...(options.continuationId === undefined ? {} : { c: options.continuationId }),
     ...(options.ownerWorkerId === undefined ? {} : { w: options.ownerWorkerId }),
@@ -87,7 +88,7 @@ export const unwrapRequestState = (
   ring: Keyring,
   state: string,
   binding: RequestStateBinding,
-  options: { now: number },
+  options: { nowSeconds: number },
 ): UnwrappedRequestState => {
   let payload: z.infer<typeof payloadSchema>;
   try {
@@ -104,7 +105,7 @@ export const unwrapRequestState = (
     payload.m === binding.method &&
     payload.n === sha256Hex(binding.name) &&
     payload.a === canonicalDigest(binding.args).toString('hex') &&
-    payload.exp >= options.now;
+    payload.exp >= options.nowSeconds;
   if (!matches) throw new RequestStateError();
   return {
     ...(payload.u === undefined ? {} : { upstreamState: payload.u }),

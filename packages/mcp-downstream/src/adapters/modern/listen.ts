@@ -23,6 +23,20 @@ import {
 
 const SUBSCRIPTION_ID_KEY = 'io.modelcontextprotocol/subscriptionId';
 const DEFAULT_MAX_LISTEN_STREAMS = 1024;
+/** How long an acknowledgement waits for upstream subscriptions; past it they finish in the background. */
+export const LISTEN_SETUP_TIMEOUT_MS = 10_000;
+
+/** Resolves when `work` does, or after `ms`; `work` carries on either way. */
+const within = async (work: Promise<unknown>, ms: number): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    work,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    }),
+  ]);
+  clearTimeout(timer);
+};
 
 export type ListenAdapterDeps = {
   hub: NotifyHubPort;
@@ -39,6 +53,7 @@ export type ListenAdapterDeps = {
   logger?: Logger | undefined;
   keepAliveMs?: number | undefined;
   maxStreams?: number | undefined;
+  setupTimeoutMs?: number | undefined;
 };
 
 const filterSchema = z.object({
@@ -139,6 +154,7 @@ export const createListenAdapter = (deps: ListenAdapterDeps): ListenAdapter => {
   const logger = deps.logger ?? noopLogger;
   const keepAliveMs = deps.keepAliveMs ?? KEEPALIVE_MS;
   const maxStreams = deps.maxStreams ?? DEFAULT_MAX_LISTEN_STREAMS;
+  const setupTimeoutMs = deps.setupTimeoutMs ?? LISTEN_SETUP_TIMEOUT_MS;
   const open = new Set<Stream>();
 
   const gauge = (): void => {
@@ -241,10 +257,25 @@ export const createListenAdapter = (deps: ListenAdapterDeps): ListenAdapter => {
     let timer: ReturnType<typeof setInterval> | undefined;
     const joined: string[] = [];
     const subscribed = new Map<string, string>();
+    /** Events that arrive while the upstream is being set up; the acknowledgement has to be written first. */
+    let early: NotifyEvent[] | undefined = [];
+    const forward = (event: NotifyEvent): void => {
+      if (!accepts(honored, event)) return;
+      const note = notificationFor(event);
+      writeMessage(stamped(note.method, note.params));
+    };
+    const acknowledge = (): void => {
+      if (!early) return;
+      writeMessage(stamped('notifications/subscriptions/acknowledged', { notifications: honored }));
+      const waiting = early;
+      early = undefined;
+      for (const event of waiting) forward(event);
+    };
     const stream: Stream = {
       close: (graceful) => {
         if (closed) return;
         if (graceful) {
+          acknowledge();
           writeMessage({
             jsonrpc: '2.0',
             id: subscriptionId,
@@ -278,7 +309,6 @@ export const createListenAdapter = (deps: ListenAdapterDeps): ListenAdapter => {
       },
     };
 
-    writeMessage(stamped('notifications/subscriptions/acknowledged', { notifications: honored }));
     if (Object.keys(honored).length === 0) {
       stream.close(true);
       return;
@@ -292,40 +322,68 @@ export const createListenAdapter = (deps: ListenAdapterDeps): ListenAdapter => {
         endpointId: endpoint.endpointId,
       },
       (event) => {
-        if (closed || !accepts(honored, event)) return;
-        const note = notificationFor(event);
-        writeMessage(stamped(note.method, note.params));
+        if (closed) return;
+        if (early) early.push(event);
+        else forward(event);
       },
     );
-    timer = setInterval(() => writeFrame(sseCommentFrame('keepalive')), keepAliveMs);
-    timer.unref();
     const onGone = (): void => stream.close(false);
     req.on('close', onGone);
     res.on('close', onGone);
 
-    // Upstream interest (reference counts, 6.6): best effort, after the ack.
-    if (honored.toolsListChanged || honored.promptsListChanged || honored.resourcesListChanged) {
-      for (const installationId of rc.resolved.installations.keys()) {
-        try {
-          await deps.upstream.joinListen({ installationId, principal });
-          if (closed) {
-            await deps.upstream.leaveListen({ installationId, principal });
-          } else joined.push(installationId);
-        } catch (error) {
-          logger.warn('listen: join failed', { installationId, error: String(error) });
-        }
+    // Upstream interest (reference counts, 6.6). The acknowledgement says the filter is live, so it waits
+    // for this; best effort all the same, and a slow upstream holds it no longer than the setup timeout.
+    const listChanges =
+      honored.toolsListChanged || honored.promptsListChanged || honored.resourcesListChanged;
+    const refused = new Set<string>();
+    const join = async (installationId: string): Promise<void> => {
+      try {
+        await deps.upstream.joinListen({ installationId, principal });
+        if (closed) await deps.upstream.leaveListen({ installationId, principal });
+        else joined.push(installationId);
+      } catch (error) {
+        logger.warn('listen: join failed', { installationId, error: String(error) });
       }
-    }
-    for (const [uri, installationId] of installationByUri) {
+    };
+    const watch = async (uri: string, installationId: string): Promise<void> => {
       try {
         await deps.upstream.subscribeResource(subscriptionArgs(uri, installationId));
         if (closed) {
           await deps.upstream.unsubscribeResource(subscriptionArgs(uri, installationId));
         } else subscribed.set(uri, installationId);
       } catch (error) {
+        refused.add(uri);
         logger.warn('listen: subscribe failed', { uri, error: String(error) });
       }
+    };
+    // One installation after the other would add up their latencies; within one the order matters.
+    const installationIds = new Set([
+      ...(listChanges ? rc.resolved.installations.keys() : []),
+      ...installationByUri.values(),
+    ]);
+    const setUp = Promise.all(
+      [...installationIds].map(async (installationId) => {
+        if (listChanges) await join(installationId);
+        for (const [uri, owner] of installationByUri) {
+          if (owner === installationId) await watch(uri, installationId);
+        }
+      }),
+    );
+    await within(setUp, setupTimeoutMs);
+    if (closed) return;
+
+    if (refused.size > 0) {
+      const live = honored.resourceSubscriptions?.filter((uri) => !refused.has(uri)) ?? [];
+      if (live.length > 0) honored.resourceSubscriptions = live;
+      else delete honored.resourceSubscriptions;
     }
+    if (Object.keys(honored).length === 0) {
+      stream.close(true);
+      return;
+    }
+    acknowledge();
+    timer = setInterval(() => writeFrame(sseCommentFrame('keepalive')), keepAliveMs);
+    timer.unref();
   };
 
   return {

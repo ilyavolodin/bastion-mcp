@@ -32,9 +32,10 @@ function useSection<T extends FieldValues>(key: 'org' | 'drift', schema: z.ZodTy
     values: settings.data?.[key] as unknown as T,
   });
   const submit = form.handleSubmit((v) =>
-    patch
-      .mutateAsync({ [key]: v } as unknown as Partial<OrgSettings>)
-      .then(() => toast.success('Settings saved')),
+    patch.mutateAsync({ [key]: v } as unknown as Partial<OrgSettings>).then(
+      () => toast.success('Settings saved'),
+      () => undefined,
+    ),
   );
   return { settings, patch, form, submit };
 }
@@ -121,7 +122,10 @@ export function OrganizationSection() {
                     personalInstalls: v.personalInstalls,
                     endpoints: { toolWarnThreshold: v.toolWarnThreshold },
                   })
-                  .then(() => toast.success('Settings saved')),
+                  .then(
+                    () => toast.success('Settings saved'),
+                    () => undefined,
+                  ),
               )}
             >
               <Field label="Personal installs" help="Servers people add without the catalog">
@@ -250,7 +254,10 @@ export function RetentionSection() {
                   },
                   audit: { retentionDays: v.auditRetentionDays, webhookUrl: v.webhookUrl || null },
                 })
-                .then(() => toast.success('Retention saved')),
+                .then(
+                  () => toast.success('Retention saved'),
+                  () => undefined,
+                ),
             )}
           >
             <div className="grid gap-4 sm:grid-cols-2">
@@ -258,10 +265,12 @@ export function RetentionSection() {
                 label="Call log (days)"
                 error={form.formState.errors.logsRetentionDays?.message}
               >
-                {({ id }) => (
+                {({ id, describedBy, invalid }) => (
                   <Input
                     id={id}
                     type="number"
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
                     {...form.register('logsRetentionDays', { valueAsNumber: true })}
                   />
                 )}
@@ -270,10 +279,12 @@ export function RetentionSection() {
                 label="Audit log (days)"
                 error={form.formState.errors.auditRetentionDays?.message}
               >
-                {({ id }) => (
+                {({ id, describedBy, invalid }) => (
                   <Input
                     id={id}
                     type="number"
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
                     {...form.register('auditRetentionDays', { valueAsNumber: true })}
                   />
                 )}

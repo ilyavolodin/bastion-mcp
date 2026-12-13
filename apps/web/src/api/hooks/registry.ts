@@ -242,6 +242,8 @@ export const useRegistryInstall = () =>
   useApiMutation(
     (input: Body<'post', '/registry/install'>) => api.post('/registry/install', input),
     [keys.registry, keys.installations, keys.requests],
+    // The screen decides what each refusal says.
+    { meta: { silent: true } },
   );
 
 export const useCreateInstallRequest = () =>

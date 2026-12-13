@@ -68,14 +68,13 @@ export type ThemePref = 'light' | 'dark';
 
 export type TeamRef = { id: string; name: string; role: TeamRole };
 
-/** The caller as the screens use it: `GET /me` with the teams named and the browser-held theme. */
+/** The caller as the screens use it: `GET /me` with the teams named. */
 export type Me = {
   id: string;
   email: string;
   name: string;
   orgRole: OrgRole;
   teams: TeamRef[];
-  theme: ThemePref;
   org: Res<'get', '/me'>['org'];
   /** Cedar-derived capability flags the UI cannot infer from the role alone (10.1, 11.7). */
   capabilities: Res<'get', '/me'>['capabilities'];

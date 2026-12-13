@@ -26,7 +26,8 @@ export interface Tx {
 }
 
 export interface UnitOfWork {
-  run<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+  /** `serializable`: the work checks a version it then writes, so concurrent writers must not interleave. */
+  run<T>(fn: (tx: Tx) => Promise<T>, options?: { serializable?: boolean }): Promise<T>;
 }
 
 /** Fire-and-forget publisher for Redis channels (`bastion:config`, 16.3). */

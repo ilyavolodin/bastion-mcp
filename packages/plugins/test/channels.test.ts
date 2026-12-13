@@ -163,7 +163,7 @@ describe('25.5 HTTPS channel', () => {
     const source = manifest.plugins[0]?.source;
     expect(source).toMatchObject({
       source: 'archive',
-      url: 'https://mcp.example.com/plugins/acme-tools/archives/code-review-1.2.0.zip',
+      url: 'https://mcp.example.com/plugins/acme-tools/archives/code-review-1.2.0.zip?release=2',
     });
     expect(source?.sha256).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -186,7 +186,8 @@ describe('25.5 HTTPS channel', () => {
       await get(world, '/plugins/acme-tools/marketplace.json', auth)
     )?.json()) as { plugins: { name: string; source: { url: string; sha256: string } }[] };
     for (const plugin of manifest.plugins) {
-      const path = new URL(plugin.source.url).pathname;
+      const { pathname, search } = new URL(plugin.source.url);
+      const path = `${pathname}${search}`;
       const res = await get(world, path, auth);
       expect(res?.status).toBe(200);
       expect(res?.headers.get('content-type')).toBe('application/zip');
@@ -240,6 +241,14 @@ describe('25.5 HTTPS channel', () => {
       ['manifest_fetch', 'https', 'user-1', world.marketplace.id, 2, 'claude-cli/2.1'],
       ['archive_download', 'https', 'user-1', world.marketplace.id, 2, 'Claude Desktop/1'],
     ]);
+  });
+
+  it('MED-39 does not count a HEAD request as a fetch or a download', async () => {
+    for (const path of ['marketplace.json', 'archives/toolbox-0.3.1.zip']) {
+      const res = await get(world, `/plugins/acme-tools/${path}`, auth, { method: 'HEAD' });
+      expect(res?.status).toBe(200);
+    }
+    expect(world.events.events).toEqual([]);
   });
 
   it('25.9 a failing event sink never blocks a fetch', async () => {
@@ -388,7 +397,7 @@ describe('25.5 git channel: read-only smart HTTP', () => {
     '25.5 builds the repository once per release and reuses it (cache layout)',
     async () => {
       const handle = await world.repositories.ensure(world.marketplace, 1);
-      expect(handle.root).toBe(join(world.cacheDir, 'acme-tools', 'r1'));
+      expect(handle.root).toBe(join(world.cacheDir, `acme-tools-${world.marketplace.id}`, 'r1'));
       const again = await world.repositories.ensure(world.marketplace, 1);
       expect(again).toEqual(handle);
       world.marketplaces.current = asResolved(sampleItems().slice(0, 1));

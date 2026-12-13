@@ -26,6 +26,17 @@ export type OpBody = z.infer<typeof opBodySchema>;
 export const resumeBodySchema = z.object({
   inputResponses: z.record(z.string(), z.unknown()),
   ctx: wireContextSchema,
+  /** The caller's `requestState` binding, so that another round of requests is wrapped for the caller's retry. */
+  binding: z
+    .object({
+      principalId: z.string(),
+      endpointId: z.string(),
+      installationId: z.string(),
+      method: z.string(),
+      name: z.string(),
+      args: z.unknown(),
+    })
+    .optional(),
 });
 export type ResumeBody = z.infer<typeof resumeBodySchema>;
 

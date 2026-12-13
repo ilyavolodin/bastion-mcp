@@ -212,7 +212,7 @@ describe.skipIf(!hasDocker())('23.2 TS SDK v2 auto (modern) downstream, all upst
       resourceSubscriptions: ['test://static'],
     });
     expect(sub.honoredFilter.resourceSubscriptions).toEqual(['test://static']);
-    await wait(500);
+    // No pause: the acknowledgement promises that the upstream is already being listened to.
     fakes.modern.toolsChanged();
     fakes.modern.resourceUpdated('test://static');
     for (let i = 0; i < 40 && events.length < 2; i += 1) await wait(100);

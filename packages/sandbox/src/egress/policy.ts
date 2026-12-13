@@ -140,7 +140,8 @@ export const mirrorRules = (urls: readonly (string | undefined)[]): string[] => 
     }
     const port = url.port || (url.protocol === 'http:' ? '80' : '443');
     const host = url.hostname.replace(/^\[|\]$/g, '');
-    rules.add(`${host}:${port}`);
+    // A rule needs the brackets to tell an IPv6 address from its port.
+    rules.add(`${host.includes(':') ? `[${host}]` : host}:${port}`);
     // The public PyPI index serves package files from a separate host.
     if (host === 'pypi.org') rules.add(`files.pythonhosted.org:${port}`);
   }

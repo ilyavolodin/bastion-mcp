@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PluginStateError } from './errors';
 import type { MarketplaceRow, MarketplaceStore, ReleaseStore } from './ports';
@@ -20,9 +20,10 @@ export type RepositoryHandle = {
 const REPO_NAME = 'repo.git';
 const MARKER = '.complete';
 
-const exists = async (path: string): Promise<boolean> =>
-  stat(path).then(
-    () => true,
+/** Whether `root` is a complete repository whose head is `commit`. */
+const holds = async (root: string, commit: string): Promise<boolean> =>
+  readFile(join(root, MARKER), 'utf8').then(
+    (marker) => marker.trim() === commit,
     () => false,
   );
 
@@ -44,7 +45,7 @@ export class GitRepositoryCache {
   ) {}
 
   ensure(marketplace: MarketplaceRow, seq: number): Promise<RepositoryHandle> {
-    const key = `${marketplace.slug}:${seq}`;
+    const key = `${marketplace.id}:${seq}`;
     const running = this.inflight.get(key);
     if (running) return running;
     const promise = this.build(marketplace, seq).finally(() => this.inflight.delete(key));
@@ -55,7 +56,8 @@ export class GitRepositoryCache {
   private async build(marketplace: MarketplaceRow, seq: number): Promise<RepositoryHandle> {
     const target = await this.deps.releases.get(marketplace.id, seq);
     if (!target) throw new PluginStateError('RELEASE_NOT_FOUND', 'release not found', 404);
-    const slugDir = join(this.deps.cacheDir, marketplace.slug);
+    // The id keeps a marketplace recreated under an old slug away from the old one's repositories.
+    const slugDir = join(this.deps.cacheDir, `${marketplace.slug}-${marketplace.id}`);
     const root = join(slugDir, `r${seq}`);
     const handle = (): RepositoryHandle => ({
       root,
@@ -63,7 +65,8 @@ export class GitRepositoryCache {
       seq,
       commit: target.gitCommit,
     });
-    if (await exists(join(root, MARKER))) return handle();
+    // The marker names the commit: a restored database can put other history under the same number.
+    if (await holds(root, target.gitCommit)) return handle();
 
     await mkdir(slugDir, { recursive: true });
     const tmp = join(slugDir, `.tmp-r${seq}-${randomBytes(6).toString('hex')}`);
@@ -79,10 +82,11 @@ export class GitRepositoryCache {
         .filter((n) => n < seq)
         .sort((a, b) => b - a);
       for (const k of existing) {
-        if (await exists(join(slugDir, `r${k}`, MARKER))) {
+        const commit = (await this.deps.releases.get(marketplace.id, k))?.gitCommit;
+        if (commit && (await holds(join(slugDir, `r${k}`), commit))) {
           await cp(join(slugDir, `r${k}`, REPO_NAME), gitdir, { recursive: true });
           start = k + 1;
-          parent = (await this.deps.releases.get(marketplace.id, k))?.gitCommit;
+          parent = commit;
           break;
         }
       }
@@ -103,12 +107,14 @@ export class GitRepositoryCache {
       }
       await writeFile(join(tmp, MARKER), `${target.gitCommit}\n`);
       // A crashed build can leave an incomplete directory behind; it never has the marker.
-      if (!(await exists(join(root, MARKER)))) await rm(root, { recursive: true, force: true });
+      if (!(await holds(root, target.gitCommit))) {
+        await rm(root, { recursive: true, force: true });
+      }
       try {
         await rename(tmp, root);
       } catch (error) {
         // Another process finished first; its repository is identical (23.2).
-        if (!(await exists(join(root, MARKER)))) throw error;
+        if (!(await holds(root, target.gitCommit))) throw error;
         await rm(tmp, { recursive: true, force: true });
       }
     } catch (error) {

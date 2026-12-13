@@ -100,7 +100,8 @@ export function InstallFlow({
       fields: values,
     };
     try {
-      const inst = await create.mutateAsync(toInstallBody(entry, input));
+      // Retrying after a secret failed to save must not install a second time.
+      const inst = installation ?? (await create.mutateAsync(toInstallBody(entry, input)));
       setInstallation(inst);
       for (const s of entry.secrets) {
         const value = values[s.name];
@@ -125,8 +126,8 @@ export function InstallFlow({
       { id: installation.id, returnTo: `/servers/${installation.id}?tab=connection` },
       {
         onSuccess: (res) => {
-          openAuthorization(res.authorizationUrl);
-          toast.success(`Connected to ${entry.displayName}`);
+          if (!openAuthorization(res.authorizationUrl)) return;
+          toast.info(`Finish signing in to ${entry.displayName} in the new tab`);
           setStep('ready');
         },
       },

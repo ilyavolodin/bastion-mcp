@@ -36,25 +36,34 @@ export const createVersionTestPort = (infra: Infra, deps: VersionTestDeps): Vers
   const persist = (versionId: string, run: VersionTestRun, extra: object = {}) =>
     infra.repos.catalogVersions.setTestResult(versionId, { ...run, ...extra });
 
-  return {
-    async start({ entryId, versionId, requestedBy, variables }) {
-      const entry = await prisma.catalogEntry.findUnique({ where: { id: entryId } });
-      const version = await prisma.catalogVersion.findUnique({ where: { id: versionId } });
-      if (!entry || !version || version.entryId !== entryId)
-        throw new Error('catalog version not found');
-      const current = parseRun(version.testResult);
-      if (current?.status === 'running' && !isStale(current, infra.clock.now())) {
-        return current;
-      }
-      let run = startRun(newId(), versionId, nowIso());
-      const apply = (action: RunAction): void => {
-        run = reduceRun(run, action);
-      };
-      const initial = run;
-      await persist(versionId, run);
+  /** Starts being set up: a second request made meanwhile joins it instead of starting a second run. */
+  const starting = new Map<string, Promise<VersionTestRun>>();
 
-      const emit = (step: VersionTestRun['steps'][number] | undefined) =>
-        deps.events.publish({
+  const begin = async ({
+    entryId,
+    versionId,
+    requestedBy,
+    variables,
+  }: Parameters<VersionTestPort['start']>[0]): Promise<VersionTestRun> => {
+    const entry = await prisma.catalogEntry.findUnique({ where: { id: entryId } });
+    const version = await prisma.catalogVersion.findUnique({ where: { id: versionId } });
+    if (!entry || !version || version.entryId !== entryId)
+      throw new Error('catalog version not found');
+    const current = parseRun(version.testResult);
+    if (current?.status === 'running' && !isStale(current, infra.clock.now())) {
+      return current;
+    }
+    let run = startRun(newId(), versionId, nowIso());
+    const apply = (action: RunAction): void => {
+      run = reduceRun(run, action);
+    };
+    const initial = run;
+    await persist(versionId, run);
+
+    // Progress events are best effort: the stored result is what counts.
+    const emit = async (step: VersionTestRun['steps'][number] | undefined) => {
+      try {
+        await deps.events.publish({
           id: newId(),
           type: 'test.progress',
           audience: { userIds: [requestedBy] },
@@ -67,70 +76,84 @@ export const createVersionTestPort = (infra: Infra, deps: VersionTestDeps): Vers
           },
           topic: versionId,
         });
+      } catch (error) {
+        infra.logger?.warn({ error: errorMessage(error) }, 'test progress not published');
+      }
+    };
 
-      const step = async (id: string, fn: () => Promise<StepOutcome>): Promise<boolean> => {
-        const index = run.steps.length;
-        apply({ type: 'step-start', id });
-        await persist(versionId, run);
-        await emit(run.steps[index]);
-        try {
-          apply({ type: 'step-end', index, outcome: await fn() });
-        } catch (error) {
-          apply({
-            type: 'step-error',
-            index,
-            message: errorMessage(error),
-          });
-        }
-        await persist(versionId, run);
-        await emit(run.steps[index]);
-        return run.steps[index]?.status !== 'failed';
-      };
+    const step = async (id: string, fn: () => Promise<StepOutcome>): Promise<boolean> => {
+      const index = run.steps.length;
+      apply({ type: 'step-start', id });
+      await persist(versionId, run);
+      await emit(run.steps[index]);
+      try {
+        apply({ type: 'step-end', index, outcome: await fn() });
+      } catch (error) {
+        apply({
+          type: 'step-error',
+          index,
+          message: errorMessage(error),
+        });
+      }
+      await persist(versionId, run);
+      await emit(run.steps[index]);
+      return run.steps[index]?.status !== 'failed';
+    };
 
-      void (async () => {
-        try {
-          const draft = version.status === 'draft';
-          if (entry.kind === 'mcp_server') {
-            const parsed = serverSpecSchema.safeParse(version.serverSpec);
-            if (!parsed.success) {
-              await step('prepare', async () => ({
-                status: 'failed',
-                detail: 'the server spec is invalid',
-              }));
-            } else {
-              await runServer(
-                env,
-                {
-                  entry,
-                  versionId,
-                  authorId: requestedBy,
-                  spec: parsed.data,
-                  form: (version.installForm ?? {}) as Record<string, unknown>,
-                  draft,
-                  ...(variables ? { variables } : {}),
-                },
-                step,
-              );
-            }
+    void (async () => {
+      try {
+        const draft = version.status === 'draft';
+        if (entry.kind === 'mcp_server') {
+          const parsed = serverSpecSchema.safeParse(version.serverSpec);
+          if (!parsed.success) {
+            await step('prepare', async () => ({
+              status: 'failed',
+              detail: 'the server spec is invalid',
+            }));
           } else {
-            await runFiles(
+            await runServer(
               env,
-              { entry, versionId, authorId: requestedBy, label: version.label },
+              {
+                entry,
+                versionId,
+                authorId: requestedBy,
+                spec: parsed.data,
+                form: (version.installForm ?? {}) as Record<string, unknown>,
+                draft,
+                ...(variables ? { variables } : {}),
+              },
               step,
             );
           }
-        } catch (error) {
-          apply({
-            type: 'run-error',
-            message: errorMessage(error),
-          });
-        } finally {
-          apply({ type: 'finish', at: nowIso() });
-          await persist(versionId, run).catch(() => undefined);
-          await emit(undefined);
+        } else {
+          await runFiles(
+            env,
+            { entry, versionId, authorId: requestedBy, label: version.label },
+            step,
+          );
         }
-      })();
-      return initial;
+      } catch (error) {
+        apply({
+          type: 'run-error',
+          message: errorMessage(error),
+        });
+      } finally {
+        apply({ type: 'finish', at: nowIso() });
+        await persist(versionId, run).catch(() => undefined);
+        await emit(undefined);
+      }
+    })();
+    return initial;
+  };
+
+  return {
+    start(input) {
+      const key = `${input.entryId}:${input.versionId}`;
+      const pending = starting.get(key);
+      if (pending) return pending;
+      const run = begin(input).finally(() => starting.delete(key));
+      starting.set(key, run);
+      return run;
     },
 
     async latest(versionId) {

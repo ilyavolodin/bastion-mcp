@@ -17,6 +17,7 @@ export type HttpBackendRequest = {
 };
 
 const HEADER_END = /\r?\n\r?\n/;
+const MAX_HEADER_BYTES = 64 * 1024;
 
 /**
  * Runs `git http-backend` as a CGI process and maps its output to a `Response` (25.5). Only
@@ -51,14 +52,20 @@ export const runHttpBackend = (request: HttpBackendRequest): Promise<Response> =
       timeout: request.timeoutMs ?? 10 * 60_000,
     });
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    /** Set once the body is closed, failed or cancelled: late output of a killed child is dropped. */
+    let finished = false;
     const stream = new ReadableStream<Uint8Array>({
       start(c) {
         controller = c;
       },
       cancel() {
+        finished = true;
         child.kill();
       },
     });
+    const emit = (chunk: Uint8Array) => {
+      if (!finished) controller?.enqueue(chunk);
+    };
     let pending = Buffer.alloc(0);
     let headersDone = false;
 
@@ -67,12 +74,20 @@ export const runHttpBackend = (request: HttpBackendRequest): Promise<Response> =
     child.stdin.end(request.body);
     child.stdout.on('data', (chunk: Buffer) => {
       if (headersDone) {
-        controller?.enqueue(new Uint8Array(chunk));
+        emit(new Uint8Array(chunk));
         return;
       }
+      if (finished) return;
       pending = Buffer.concat([pending, chunk]);
       const match = HEADER_END.exec(pending.toString('latin1'));
-      if (!match) return;
+      if (!match) {
+        if (pending.length > MAX_HEADER_BYTES) {
+          finished = true;
+          child.kill();
+          reject(new Error('git http-backend response header block is too large'));
+        }
+        return;
+      }
       const head = pending.subarray(0, match.index).toString('latin1');
       const rest = pending.subarray(match.index + match[0].length);
       headersDone = true;
@@ -86,14 +101,19 @@ export const runHttpBackend = (request: HttpBackendRequest): Promise<Response> =
         if (name.toLowerCase() === 'status') status = Number.parseInt(value, 10) || 200;
         else headers.append(name, value);
       }
-      if (rest.length > 0) controller?.enqueue(new Uint8Array(rest));
+      if (rest.length > 0) emit(new Uint8Array(rest));
       resolve(new Response(stream, { status, headers }));
     });
     child.stdout.on('end', () => {
-      if (headersDone) controller?.close();
-      else reject(new Error('git http-backend produced no response headers'));
+      if (!headersDone) reject(new Error('git http-backend produced no response headers'));
     });
+    // `close` follows the end of stdout and knows the exit status, so a failure cannot pass as a complete body.
     child.on('close', (code) => {
       if (!headersDone) reject(new Error(`git http-backend exited with ${code}`));
+      else if (!finished) {
+        finished = true;
+        if (code === 0) controller?.close();
+        else controller?.error(new Error(`git http-backend exited with ${code}`));
+      }
     });
   });

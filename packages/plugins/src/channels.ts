@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { HEADERS, SCOPES } from '@bastion-mcp/core';
 import { BodyTooLargeError, readBodyCapped } from './body';
 import type { GitRepositoryCache } from './git-cache';
@@ -96,6 +97,8 @@ export const createPluginsHandler = (
       action: DistributionEvent['action'],
       releaseSeq: number | null,
     ): Promise<void> => {
+      // HEAD transfers nothing, so it is not a fetch or a download.
+      if (request.method === 'HEAD') return;
       try {
         await deps.events.record({
           ts: clock.now(),
@@ -237,13 +240,21 @@ export const toNodeListener =
     }
     const method = req.method ?? 'GET';
     const hasBody = method !== 'GET' && method !== 'HEAD';
-    const request = new Request(new URL(req.url ?? '/', origin), {
-      method,
-      headers,
-      ...(hasBody
-        ? { body: Readable.toWeb(req) as ReadableStream<Uint8Array>, duplex: 'half' }
-        : {}),
-    });
+    let request: Request;
+    try {
+      request = new Request(new URL(req.url ?? '/', origin), {
+        method,
+        headers,
+        ...(hasBody
+          ? { body: Readable.toWeb(req) as ReadableStream<Uint8Array>, duplex: 'half' }
+          : {}),
+      });
+    } catch {
+      // A Host header or path that is no URL: the client's fault, and nothing may throw out of a listener.
+      res.statusCode = 400;
+      res.end();
+      return;
+    }
     handler(request)
       .then(async (response) => {
         if (!response) {
@@ -255,14 +266,19 @@ export const toNodeListener =
         response.headers.forEach((value, name) => {
           res.setHeader(name, value);
         });
-        if (!response.body) {
+        if (!response.body || method === 'HEAD') {
+          await response.body?.cancel();
           res.end();
           return;
         }
-        Readable.fromWeb(response.body as import('node:stream/web').ReadableStream).pipe(res);
+        // A failing body or a client that left destroys both ends instead of raising an unhandled error.
+        await pipeline(
+          Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),
+          res,
+        );
       })
       .catch(() => {
         if (!res.headersSent) res.statusCode = 500;
-        res.end();
+        if (!res.destroyed) res.end();
       });
   };

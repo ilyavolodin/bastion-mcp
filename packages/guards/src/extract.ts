@@ -15,7 +15,12 @@ export const extractStringLeaves = (
 ): TextSegment[] => {
   const out: TextSegment[] = [];
   const walk = (node: unknown, path: string, depth: number): void => {
-    if (depth > MAX_DEPTH) return;
+    if (depth > MAX_DEPTH && typeof node === 'object' && node !== null) {
+      // Still scanned, as JSON: one segment for the whole subtree, which redaction parses back. A structure too
+      // deep to serialize throws, so the call fails instead of passing unscanned.
+      out.push({ path, text: JSON.stringify(node), contentType: 'application/json' });
+      return;
+    }
     if (typeof node === 'string') {
       if (node.length > 0) {
         out.push(

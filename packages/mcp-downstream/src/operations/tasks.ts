@@ -66,6 +66,7 @@ const taskOperation = (deps: OperationDeps, method: TaskMethod): Operation => ({
           params: sendParams,
           ctx: upstreamContextOf(ctx, principal, installation.id, { downstreamName: taskId }),
         });
+        record.noteUpstream(outcome);
         if (outcome.kind !== 'complete') throw new InvalidParamsError('unexpected task outcome');
         let result = isRecord(outcome.result) ? outcome.result : {};
         if (method === 'tasks/get')

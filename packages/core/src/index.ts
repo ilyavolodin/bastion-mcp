@@ -6,6 +6,7 @@ export * from './constants';
 export * from './cursor';
 export * from './errors';
 export * from './ids';
+export * from './install-setup';
 export * from './json';
 export * from './latency';
 export * from './naming';

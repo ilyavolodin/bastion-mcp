@@ -191,6 +191,8 @@ export const regexGuard: Guard<RegexConfig> = {
     const rules = compileConfig(config).filter((r) => r.actions[input.phase] !== 'allow');
     if (rules.length === 0) return [];
     const spansByRule = new Map<CompiledRule, FindingSpan[]>();
+    /** Rules with more matches in one string than are collected: redacting the collected ones would leak the rest. */
+    const truncated = new Set<CompiledRule>();
     input.segments.forEach((seg: TextSegment, segment) => {
       if (seg.text === '') return;
       let lower: string | undefined;
@@ -201,8 +203,9 @@ export const regexGuard: Guard<RegexConfig> = {
           lower ??= seg.text.toLowerCase();
           if (!hasHint(lower, rule.hints)) continue;
         }
-        const ranges = matchAllRanges(rule.re, seg.text);
+        const ranges = matchAllRanges(rule.re, seg.text, MAX_MATCHES_PER_RULE + 1);
         if (ranges.length === 0) continue;
+        if (ranges.length > MAX_MATCHES_PER_RULE) truncated.add(rule);
         const list = spansByRule.get(rule) ?? [];
         for (const r of ranges) list.push({ segment, start: r.start, end: r.end });
         spansByRule.set(rule, list);
@@ -210,14 +213,18 @@ export const regexGuard: Guard<RegexConfig> = {
     });
     const findings: GuardFinding[] = [];
     for (const [rule, spans] of spansByRule) {
+      const configured = rule.actions[input.phase];
+      const overflow = configured === 'redact' && truncated.has(rule);
       findings.push({
         verdict: rule.verdict,
         label: rule.label,
         ruleId: rule.id,
         spans,
-        action: rule.actions[input.phase],
+        action: overflow ? 'block' : configured,
         ...(rule.category === undefined ? {} : { category: rule.category }),
-        reason: `matched rule ${rule.id}`,
+        reason: overflow
+          ? `rule ${rule.id} matched too often to redact every match`
+          : `matched rule ${rule.id}`,
       });
     }
     return findings;

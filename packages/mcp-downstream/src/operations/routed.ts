@@ -333,7 +333,7 @@ const afterAdmission = async (
       throw new InvalidParamsError('invalid requestState');
     }
     const state = unwrapRequestState(deps.stateKeyring, retry.requestState, binding, {
-      now: nowSeconds,
+      nowSeconds: nowSeconds,
     });
     if (state.upstreamState?.startsWith(CONFIRM_MARKER)) {
       // Bastion's own approval round: nothing of it goes upstream (13.2).
@@ -369,7 +369,7 @@ const afterAdmission = async (
       kind: 'input_required',
       inputRequests: confirmInputRequests(`${reason}. Approve ${spec.downstreamName}?`),
       requestState: wrapRequestState(deps.stateKeyring, binding, {
-        now: nowSeconds,
+        nowSeconds: nowSeconds,
         upstreamState: `${CONFIRM_MARKER}${guardRun.confirm.guard}`,
       }),
       installationId: installation.id,
@@ -409,6 +409,7 @@ const afterAdmission = async (
       params,
       ctx: uctx,
     });
+    record.noteUpstream(outcome);
     if (outcome.kind === 'task') return { kind: 'task', task: outcome.task as JsonObject };
     if (outcome.kind === 'complete') {
       const result = isRecord(outcome.result) ? outcome.result : {};

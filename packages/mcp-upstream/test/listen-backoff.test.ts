@@ -100,3 +100,70 @@ describe('6.6 a listen the upstream refuses is not retried every tick', () => {
     await x.manager.close();
   });
 });
+
+describe('HIGH-28 listen reference counting', () => {
+  /** A manager over a working modern upstream; `drop()` closes the newest stream from the upstream's side. */
+  const live = () => {
+    const redis = new FakeRedis();
+    const streams: ((how: 'remote' | 'local') => void)[] = [];
+    const manager = new ListenManager({
+      service: {
+        onSession() {},
+        pooledSession: async () => ({
+          listen: async () => {
+            let end!: (how: 'remote' | 'local') => void;
+            const closed = new Promise<'remote' | 'local'>((resolve) => {
+              end = resolve;
+            });
+            streams.push(end);
+            return { closed, close: async () => end('local') };
+          },
+        }),
+      } as never,
+      lists: {} as never,
+      publisher: {} as never,
+      redis,
+      registry: { workerId: 'w1', lookup: async () => null } as never,
+      rpc: {} as never,
+      installations: {} as never,
+      credentials: {} as never,
+      tickMs: 5_000,
+    });
+    const args = {
+      installation: installationOf(remoteSpec('http://127.0.0.1:1/mcp'), {
+        installationId: 'inst-1',
+      }),
+      principal,
+      credential,
+    };
+    const refs = async () => Number((await redis.get('listen:inst-1:cred-1')) ?? 0);
+    return { manager, args, refs, streams };
+  };
+
+  it('unsubscribing gives the reference back', async () => {
+    const x = live();
+    const sub = { ...x.args, downstreamUri: 'x://a' };
+    await x.manager.subscribeResource(sub);
+    await x.manager.unsubscribeResource(sub);
+    expect(await x.refs()).toBe(0);
+    await x.manager.close();
+  });
+
+  it('closing the worker gives its references back', async () => {
+    const x = live();
+    await x.manager.join(x.args);
+    await x.manager.join(x.args);
+    await x.manager.close();
+    expect(await x.refs()).toBe(0);
+  });
+
+  it('a stream the upstream closes is opened again', async () => {
+    const x = live();
+    await x.manager.join(x.args);
+    x.streams[0]?.('remote');
+    await new Promise((resolve) => setImmediate(resolve));
+    await x.manager.tick();
+    expect(x.streams).toHaveLength(2);
+    await x.manager.close();
+  });
+});

@@ -98,8 +98,9 @@ export const admitRegistration = async (input: {
     };
   }
   const key = `dcr:${input.ip}`;
+  // The window is set with the counter itself, so a crash cannot leave a counter that never expires.
+  await input.redis.setIfAbsent(key, '0', 3600);
   const count = await input.redis.incr(key);
-  if (count === 1) await input.redis.expire(key, 3600);
   if (count > DCR_LIMIT_PER_HOUR) {
     return {
       ok: false,

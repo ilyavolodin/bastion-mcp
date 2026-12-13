@@ -72,6 +72,17 @@ const ref = (kind: 'claim' | 'sandbox', namespace: string): CustomRef => ({
 });
 
 /** `KubeApi` over `@kubernetes/client-node` 2.0.0, scoped to one namespace. */
+/** The client cannot cancel a request, so an aborted caller stops waiting for it. */
+const abortable = <T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> => {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+};
+
 export const createKubeApi = (deps: {
   namespace: string;
   custom: CustomApiLike;
@@ -79,67 +90,80 @@ export const createKubeApi = (deps: {
   watcher: WatcherLike;
 }): KubeApi => {
   const { namespace, custom, core, watcher } = deps;
-  const guard = async <T>(run: () => Promise<T>): Promise<T> => {
+  const guard = async <T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
     try {
-      return await run();
+      return await abortable(run(), signal);
     } catch (error) {
+      signal?.throwIfAborted();
       throw toApiError(error);
     }
   };
-  const missingOk = async (run: () => Promise<unknown>): Promise<void> => {
+  const missingOk = async (run: () => Promise<unknown>, signal?: AbortSignal): Promise<void> => {
     try {
-      await run();
+      await abortable(run(), signal);
     } catch (error) {
+      signal?.throwIfAborted();
       if (statusOf(error) !== 404) throw toApiError(error);
     }
   };
 
   return {
-    async get(kind: KubeKind, name) {
+    async get(kind: KubeKind, name, signal) {
       try {
-        const raw =
+        const raw = await abortable(
           kind === 'pvc'
-            ? await core.readNamespacedPersistentVolumeClaim({ name, namespace })
-            : await custom.getNamespacedCustomObject({ ...ref(kind, namespace), name });
+            ? core.readNamespacedPersistentVolumeClaim({ name, namespace })
+            : custom.getNamespacedCustomObject({ ...ref(kind, namespace), name }),
+          signal,
+        );
         return parseObject(raw);
       } catch (error) {
+        signal?.throwIfAborted();
         if (statusOf(error) === 404) return null;
         throw toApiError(error);
       }
     },
-    async create(_kind, body) {
+    async create(_kind, body, signal) {
       return parseObject(
-        await guard(() =>
-          custom.createNamespacedCustomObject({ ...ref('claim', namespace), body }),
+        await guard(
+          () => custom.createNamespacedCustomObject({ ...ref('claim', namespace), body }),
+          signal,
         ),
       );
     },
-    async patch(kind, name, body) {
-      await guard(() =>
-        custom.patchNamespacedCustomObject(
-          { ...ref(kind, namespace), name, body },
-          setHeaderOptions('Content-Type', PatchStrategy.MergePatch),
-        ),
+    async patch(kind, name, body, signal) {
+      await guard(
+        () =>
+          custom.patchNamespacedCustomObject(
+            { ...ref(kind, namespace), name, body },
+            setHeaderOptions('Content-Type', PatchStrategy.MergePatch),
+          ),
+        signal,
       );
     },
-    async delete(kind, name) {
-      await missingOk(() =>
-        kind === 'pvc'
-          ? core.deleteNamespacedPersistentVolumeClaim({ name, namespace })
-          : custom.deleteNamespacedCustomObject({ ...ref(kind, namespace), name }),
+    async delete(kind, name, signal) {
+      await missingOk(
+        () =>
+          kind === 'pvc'
+            ? core.deleteNamespacedPersistentVolumeClaim({ name, namespace })
+            : custom.deleteNamespacedCustomObject({ ...ref(kind, namespace), name }),
+        signal,
       );
     },
-    async list(kind, labelSelector) {
-      const raw = await guard(() =>
-        kind === 'pvc'
-          ? core.listNamespacedPersistentVolumeClaim({ namespace, labelSelector })
-          : custom.listNamespacedCustomObject({ ...ref(kind, namespace), labelSelector }),
+    async list(kind, labelSelector, signal) {
+      const raw = await guard(
+        () =>
+          kind === 'pvc'
+            ? core.listNamespacedPersistentVolumeClaim({ namespace, labelSelector })
+            : custom.listNamespacedCustomObject({ ...ref(kind, namespace), labelSelector }),
+        signal,
       );
       return parseList(raw);
     },
-    async deleteMatching(_kind, labelSelector) {
-      await guard(() =>
-        core.deleteCollectionNamespacedPersistentVolumeClaim({ namespace, labelSelector }),
+    async deleteMatching(_kind, labelSelector, signal) {
+      await guard(
+        () => core.deleteCollectionNamespacedPersistentVolumeClaim({ namespace, labelSelector }),
+        signal,
       );
     },
     async *watchClaim(name, signal) {
@@ -169,7 +193,13 @@ export const createKubeApi = (deps: {
           notify();
         },
       );
-      signal.addEventListener('abort', () => controller.abort(), { once: true });
+      // One listener for the whole watch, removed when it ends.
+      const onAbort = () => {
+        controller.abort();
+        notify();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) onAbort();
       try {
         while (!signal.aborted) {
           const next = queue.shift();
@@ -178,10 +208,10 @@ export const createKubeApi = (deps: {
           else
             await new Promise<void>((resolve) => {
               wake = resolve;
-              signal.addEventListener('abort', () => resolve(), { once: true });
             });
         }
       } finally {
+        signal.removeEventListener('abort', onAbort);
         controller.abort();
       }
     },

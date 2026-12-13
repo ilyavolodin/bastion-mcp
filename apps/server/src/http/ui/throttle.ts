@@ -38,8 +38,9 @@ export const recordFailure = async (
   subject: string,
 ): Promise<void> => {
   const key = keyOf(rule, subject);
-  const count = await infra.redis.incr(key);
-  if (count === 1) await infra.redis.expire(key, rule.windowSeconds);
+  // One command sets the window with the counter: a crash in between must not leave a permanent lockout.
+  await infra.redis.set(key, '0', 'EX', rule.windowSeconds, 'NX');
+  await infra.redis.incr(key);
 };
 
 export const clearFailures = async (

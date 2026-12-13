@@ -62,7 +62,17 @@ export type MarketplaceRow = {
   mirrorStatus: MirrorState | null;
 };
 
-export type ReleaseItemRef = { entryId: string; versionId: string; policy: ItemPolicy };
+export type ReleasePins = {
+  entrySnapshot?: { slug: string; displayName: string; kind: string } | undefined;
+  /** Version ids of the referenced skills, keyed by `slug@label` (empty label: the then-current version). */
+  skillVersionIds?: Record<string, string> | undefined;
+};
+
+export type ReleaseItemRef = {
+  entryId: string;
+  versionId: string;
+  policy: ItemPolicy;
+} & ReleasePins;
 
 export type ReleaseRecord = {
   seq: number;
@@ -72,6 +82,7 @@ export type ReleaseRecord = {
   agentsManifestSha256: string;
   archives: Record<string, { version: string; sha256: string }>;
   releaseTime: string;
+  buildInputs?: z.infer<typeof buildInputsSchema> | undefined;
 };
 
 export type DistributionEventRecord = {
@@ -109,8 +120,22 @@ const releaseItemsSchema = z.array(
     policy: policySchema,
     name: z.string(),
     version: z.string(),
+    // Absent on releases recorded before these were kept: their replay reads the current values.
+    entrySnapshot: z
+      .object({ slug: z.string(), displayName: z.string(), kind: z.string() })
+      .optional(),
+    skillVersionIds: z.record(z.string(), z.string()).optional(),
   }),
 );
+const buildInputsSchema = z.object({
+  host: z.string(),
+  marketplace: z.object({
+    slug: z.string(),
+    displayName: z.string(),
+    description: z.string().optional(),
+    ownerName: z.string(),
+  }),
+});
 const archivesSchema = z.record(z.string(), z.object({ version: z.string(), sha256: z.string() }));
 
 // --- marketplaces CRUD ---------------------------------------------------------------------------------------------------
@@ -443,36 +468,51 @@ export const createMarketplaceStore = <
     }));
   };
 
-  const loadSkillFiles = async (entrySlug: string, versionLabel?: string) => {
-    const entry = await db.catalogEntry.findUnique({ where: { slug: entrySlug } });
-    if (!entry) return null;
-    const version = versionLabel
-      ? await db.catalogVersion.findUnique({
-          where: { entryId_label: { entryId: entry.id, label: versionLabel } },
-        })
-      : entry.currentVersionId
-        ? await db.catalogVersion.findUnique({ where: { id: entry.currentVersionId } })
-        : null;
-    if (!version) return null;
-    return { slug: entry.slug, files: await loadFiles(version.id) };
-  };
+  /** `pinned` names the version a recorded release used; `used` collects the versions read now. */
+  const skillLoader =
+    (pinned: Record<string, string> | undefined, used: Record<string, string>) =>
+    async (entrySlug: string, versionLabel?: string) => {
+      const entry = await db.catalogEntry.findUnique({ where: { slug: entrySlug } });
+      if (!entry) return null;
+      const request = `${entrySlug}@${versionLabel ?? ''}`;
+      const versionId = pinned?.[request] ?? (versionLabel ? undefined : entry.currentVersionId);
+      const version = versionId
+        ? await db.catalogVersion.findUnique({ where: { id: versionId } })
+        : versionLabel
+          ? await db.catalogVersion.findUnique({
+              where: { entryId_label: { entryId: entry.id, label: versionLabel } },
+            })
+          : null;
+      if (!version) return null;
+      used[request] = version.id;
+      return { slug: entry.slug, files: await loadFiles(version.id) };
+    };
 
   const assembleFor = async (
     entryId: string,
     versionId: string,
     policy: ItemPolicy,
-  ): Promise<TItem & { entryId: string; versionId: string }> => {
+    pins: ReleasePins = {},
+  ): Promise<TItem & { entryId: string; versionId: string } & ReleasePins> => {
     const entry = await db.catalogEntry.findUnique({ where: { id: entryId } });
     const version = await db.catalogVersion.findUnique({ where: { id: versionId } });
-    if (!entry || !version) throw new NotFoundError('catalog version', versionId);
+    // A row from before pins were checked may name another entry's version: never mix the two.
+    if (!entry || !version || version.entryId !== entry.id)
+      throw new NotFoundError('catalog version', versionId);
+    const entrySnapshot = pins.entrySnapshot ?? {
+      slug: entry.slug,
+      displayName: entry.displayName,
+      kind: entry.kind,
+    };
+    const skillVersionIds: Record<string, string> = {};
     const item = await deps.assemble({
-      entry: { id: entry.id, slug: entry.slug, displayName: entry.displayName, kind: entry.kind },
+      entry: { id: entry.id, ...entrySnapshot },
       version: { id: version.id, label: version.label },
       policy,
       files: await loadFiles(versionId),
-      loadSkillFiles,
+      loadSkillFiles: skillLoader(pins.skillVersionIds, skillVersionIds),
     });
-    return { ...item, entryId, versionId };
+    return { ...item, entryId, versionId, entrySnapshot, skillVersionIds };
   };
 
   return {
@@ -488,13 +528,13 @@ export const createMarketplaceStore = <
     /** Items now, follow-current and pinned versions resolved and files loaded, in position order. */
     async resolveItems(
       marketplaceId: string,
-    ): Promise<(TItem & { entryId: string; versionId: string })[]> {
+    ): Promise<(TItem & { entryId: string; versionId: string } & ReleasePins)[]> {
       const items = await db.marketplaceItem.findMany({
         where: { marketplaceId },
         include: { catalogEntry: { select: { currentVersionId: true, status: true } } },
         orderBy: { position: 'asc' },
       });
-      const out: (TItem & { entryId: string; versionId: string })[] = [];
+      const out: (TItem & { entryId: string; versionId: string } & ReleasePins)[] = [];
       for (const item of items) {
         const versionId = item.pinnedVersionId ?? item.catalogEntry.currentVersionId;
         if (!versionId || item.catalogEntry.status === 'archived') continue;
@@ -513,7 +553,9 @@ export const createMarketplaceStore = <
       if (!release) throw new NotFoundError('release', `${marketplaceId}#${seq}`);
       const refs = releaseItemsSchema.parse(release.items);
       const out: TItem[] = [];
-      for (const ref of refs) out.push(await assembleFor(ref.entryId, ref.versionId, ref.policy));
+      for (const ref of refs) {
+        out.push(await assembleFor(ref.entryId, ref.versionId, ref.policy, ref));
+      }
       return out;
     },
 
@@ -565,6 +607,7 @@ export const createReleaseStore = (arg: PrismaLike | RepoContext, options?: Repo
     claudeManifestSha256: Uint8Array;
     agentsManifestSha256: Uint8Array;
     archives: unknown;
+    buildInputs: unknown;
     createdAt: Date;
   }): ReleaseRecord => ({
     seq: row.seq,
@@ -576,6 +619,7 @@ export const createReleaseStore = (arg: PrismaLike | RepoContext, options?: Repo
     agentsManifestSha256: bytesToHex(row.agentsManifestSha256),
     archives: archivesSchema.parse(row.archives),
     releaseTime: row.createdAt.toISOString(),
+    ...(row.buildInputs === null ? {} : { buildInputs: buildInputsSchema.parse(row.buildInputs) }),
   });
 
   return {
@@ -627,6 +671,7 @@ export const createReleaseStore = (arg: PrismaLike | RepoContext, options?: Repo
                 claudeManifestSha256: hexToBytes(record.claudeManifestSha256),
                 agentsManifestSha256: hexToBytes(record.agentsManifestSha256),
                 archives: toJson(record.archives),
+                ...(record.buildInputs ? { buildInputs: toJson(record.buildInputs) } : {}),
                 createdBy,
                 createdAt: new Date(record.releaseTime),
               },

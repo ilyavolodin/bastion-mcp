@@ -1,5 +1,5 @@
-import { z } from 'zod';
-import { listQuerySchema, pageSchema } from '../framework/conventions';
+import { normalizePath } from '@bastion-mcp/plugins';
+import { listQuerySchema } from '../framework/conventions';
 import {
   type AuthzInput,
   authz,
@@ -117,15 +117,17 @@ const publishAuthz = authz.oneOf(
 const catalogOrgWide = (visibility: unknown): boolean =>
   (visibility as { org?: unknown } | null | undefined)?.org === true;
 
-const fileVersion = (input: AuthzInput) =>
-  input.deps.store
-    .get('catalog_files', fileRowId(input.params.vid ?? '', input.params.path ?? ''))
-    .then((row) => row?.updatedAt ?? null);
-
-const _runSchema = z.looseObject({ id: z.string(), versionId: z.string(), status: z.string() });
-const idLoose = z.looseObject({ id: z.string() });
-const _filesSchema = pageSchema(idLoose).extend({ approval: z.looseObject({}).nullable() });
-const _storeItem = idLoose;
+/** The row is stored under the normalized path, so the precondition must look it up the same way. */
+const fileVersion = async (input: AuthzInput) => {
+  let path: string;
+  try {
+    path = normalizePath(input.params.path ?? '');
+  } catch {
+    return null; // the handler refuses the path itself
+  }
+  const row = await input.deps.store.get('catalog_files', fileRowId(input.params.vid ?? '', path));
+  return row?.updatedAt ?? null;
+};
 
 export const catalogRoutes: RouteDefinition[] = [
   // --- entries --------------------------------------------------------------------------------------------

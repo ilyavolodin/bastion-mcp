@@ -81,13 +81,17 @@ export const buildJudgeMessages = (
   { role: 'user', content: `<<<DATA ${token}>>>\n${text}\n<<<END ${token}>>>` },
 ];
 
+const MAX_TOKEN_ATTEMPTS = 16;
+
 const defaultNonce = (): string => randomBytes(8).toString('hex');
 
 /** A boundary token that does not occur in `text`, so the content cannot close its own markers. */
 const newToken = (text: string, nonce: () => string): string => {
-  let token = nonce();
-  while (text.includes(token)) token = nonce();
-  return token;
+  for (let attempt = 0; attempt < MAX_TOKEN_ATTEMPTS; attempt++) {
+    const token = nonce();
+    if (!text.includes(token)) return token;
+  }
+  throw new Error('No boundary token absent from the content could be generated');
 };
 
 export const createLlmJudgeGuard = (

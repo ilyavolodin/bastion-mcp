@@ -119,6 +119,18 @@ describe.skipIf(!dockerAvailable())(
       expect(text(done)).toBe('hello Linus');
     });
 
+    it('MED-39 reports the upstream era, and that the call that started the server was cold', async () => {
+      const w = world();
+      const inst = w.installations.add(sandboxInstallation());
+      const a = await worker(w, 'w1');
+      const echo = () => run(a, inst, 'tools/call', { name: 'echo', arguments: { text: 'x' } });
+      const first = await echo();
+      const second = await echo();
+      expect(first).toMatchObject({ eraUp: expect.any(String), coldStart: true });
+      expect(second).toMatchObject({ eraUp: expect.any(String) });
+      expect(second).not.toHaveProperty('coldStart');
+    });
+
     it('8.6 a crash fails the in-flight request with -32014 and the next call restarts the sandbox (after the backoff)', async () => {
       const w = world();
       const inst = w.installations.add(sandboxInstallation());

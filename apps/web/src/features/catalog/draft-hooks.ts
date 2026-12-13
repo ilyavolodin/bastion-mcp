@@ -61,6 +61,8 @@ export const useCreateCatalogEntry = () =>
       }
     },
     [keys.catalog],
+    // The editor reports a failed save itself.
+    { meta: { silent: true } },
   );
 
 /**
@@ -93,6 +95,7 @@ export const useSaveDraft = (entryId: string, version: CatalogVersion | undefine
       return saved;
     },
     [keys.catalog],
+    { meta: { silent: true } },
   );
 
 /**
@@ -103,4 +106,5 @@ export const useSaveEntry = (entryId: string) =>
   useApiMutation(
     (draft: Draft) => api.patch(`/catalog/${entryId}`, toEntryPatchBody(draft)),
     [keys.catalog, keys.store],
+    { meta: { silent: true } },
   );

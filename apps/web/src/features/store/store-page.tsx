@@ -95,6 +95,8 @@ export function StorePage() {
   React.useEffect(() => {
     if (typed !== urlQuery) setSearch({ q: typed || undefined });
   }, [typed]);
+  // Back, forward and links change the URL: the box follows it.
+  React.useEffect(() => setDraft(urlQuery), [urlQuery]);
 
   const categories = React.useMemo(
     () => ['All', ...Array.from(new Set((store.data ?? []).map((e) => e.category))).sort()],

@@ -342,6 +342,10 @@ export const revertChanges = (
     if (change.op === 'add') {
       if (Array.isArray(target)) target.splice(Number(last), 1);
       else delete target[last];
+    } else if (change.before === undefined) {
+      // There was nothing before (JSON has no `undefined`).
+      if (Array.isArray(target)) target.splice(Number(last), 1);
+      else delete target[last];
     } else {
       target[Array.isArray(target) ? Number(last) : last] = cloneJson(change.before);
     }

@@ -105,7 +105,9 @@ describe('8.3 install plans', () => {
       InstallError,
     );
     expect(() =>
-      buildUvPlan(parse({ runtime: 'pypi', lockfile: lock('npm-shrinkwrap', 'x') })),
+      buildUvPlan(
+        parse({ runtime: 'pypi', identifier: 'server-x', lockfile: lock('npm-shrinkwrap', 'x') }),
+      ),
     ).toThrow(InstallError);
   });
 

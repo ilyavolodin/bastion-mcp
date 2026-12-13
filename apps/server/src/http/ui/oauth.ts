@@ -13,10 +13,10 @@ import {
   cookieValue,
   ensureCsrf,
   errorPage,
-  formCsrfOk,
   hijack,
   PAGE_CSP,
   sendHtml,
+  sessionCsrfOk,
   sessionPrincipal,
   type UiDeps,
 } from './util';
@@ -177,7 +177,7 @@ export const registerInteractionPages = async (app: FastifyInstance, deps: UiDep
     scope.post<{ Params: { uid: string }; Body: FormBody }>(
       '/oauth/interaction/:uid/continue',
       async (req, reply) => {
-        if (!formCsrfOk(req, req.body?._csrf)) {
+        if (!(await sessionCsrfOk(deps, req, req.body?._csrf))) {
           return errorPage(reply, 403, 'The form expired. Reload the page and try again.');
         }
         const principal = await sessionPrincipal(deps, req);
@@ -205,7 +205,7 @@ export const registerInteractionPages = async (app: FastifyInstance, deps: UiDep
     scope.post<{ Params: { uid: string }; Body: FormBody }>(
       '/oauth/interaction/:uid/switch',
       async (req, reply) => {
-        if (!formCsrfOk(req, req.body?._csrf)) {
+        if (!(await sessionCsrfOk(deps, req, req.body?._csrf))) {
           return errorPage(reply, 403, 'The form expired. Reload the page and try again.');
         }
         // Both sessions go: Bastion's own, and the authorization server's (which would otherwise treat the next
@@ -234,7 +234,7 @@ export const registerInteractionPages = async (app: FastifyInstance, deps: UiDep
       '/oauth/interaction/:uid/consent',
       async (req, reply) => {
         const body = req.body ?? {};
-        if (!formCsrfOk(req, body._csrf))
+        if (!(await sessionCsrfOk(deps, req, body._csrf)))
           return errorPage(reply, 403, 'The form expired. Reload the page and try again.');
         try {
           const view = await interactions.view(req.raw, reply.raw);
